@@ -89,6 +89,12 @@ if missing:
 print("ok: pin %s (amd64+arm64), %d ops, %d cases, kinds %s" % (version, len(schema.get("ops") or {}), len(cases.get("cases") or []), ",".join(sorted(kinds))))
 PY
 
+# 2b. THIS BUILD ANSWERS THE CASES (issue #7, step 2): not the reference, and not a
+#     fake -- the engine in src/ over the subject protocol. This is the line a release
+#     is proved with before it ships, and the line a consumer runs on what it vendored.
+node conformance/run.mjs --subject "node bin/pc-browser.mjs subject" >/dev/null \
+  || fail 'bin/pc-browser.mjs subject disagrees with conformance/cases.json: this build is behind the contract it ships'
+
 # 3. The subject protocol is answerable AND the harness can see a difference
 #    (issue #7, step 1). The first line proves a consumer can be graded over the
 #    wire at all; the loop proves the grading DISCRIMINATES -- a harness that says

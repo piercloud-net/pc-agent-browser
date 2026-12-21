@@ -10,8 +10,10 @@ context (jar) semantics, one passkey ceremony — `pin/`, `schema/`, `spec/`,
 > releases and installed by both consumers. Issue #7 carries the ten-step migration
 > and the threat-model line that keeps the laptop's auth surface out of the tenant's
 > image; the sections below describe the contract as it stands until each step lands.
-> Today's state: no runtime code yet — the reference runner and the subject protocol
-> are how the migration is graded (step 1).
+> Today's state: **step 2 landed.** The engine lives here — `src/` + `bin/pc-browser.mjs`
+> — ported line for line from the slice's `driver.mjs` and graded by the cases; nothing
+> consumes it yet, because pc-tenant keeps running its own copy of the driver until step
+> 5 switches it to a release.
 
 Owner ruling (2026-12-21 02:02Z, B): one shared agent-browser **core**, used by both
 
@@ -79,6 +81,31 @@ cases that need one (`"requires": "browser"`, run by hand, never in hosted CI).
 `conformance/README.md` spells out the contract of a runner and lists each
 `kind`, its input and its expected output.
 
+## The code (steps 2 onward)
+
+```
+bin/pc-browser.mjs   the one entry point. Two modes:
+                       driver   the JSON-lines wire schema/ops.json describes (ops/1);
+                                what a slice's pc-agentd speaks over a pipe
+                       subject  answer the conformance cases about THIS build
+                                (conformance/README.md, "Subjects")
+src/browser.ts       the engine: launching the pinned Helium, the CDP pipe, the one
+                     page/tab rule, jars and their pages, the ops
+src/config.ts        what comes from the environment (binary, profile, window)
+src/log.ts           one JSON line per answer on stdout; diagnostics on stderr
+src/url.ts           checkUrl — the one place an address is judged, and the refusal tag
+src/jars.ts          the ledger rows, the LRU rule, the file they live in
+src/memory.ts        the cgroup reading, and whether one more jar fits under it
+src/ops.ts           the op table (names + args) the schema is held against
+src/webauthn.ts      the option map and the credential payload — the ceremony's pure half
+src/conformance.ts   this build AS a subject, answering from the modules above
+```
+
+Node runs the `.ts` sources directly (`engines`: `>=22.18`): type stripping, no build
+step, no dependency tree — the same shape the slice runs in the dev zone. Step 4 turns
+this into a single bundled `driver.mjs` for consumers to install; until then the
+sources ARE the artifact.
+
 ## What is in here because it was measured, not assumed
 
 * `spec/launch.md` — the flags, each with the measurement that put it there.
@@ -98,6 +125,12 @@ tools/check.sh          # the reference runner (both arms), the mutant proof, an
 
 node conformance/run.mjs --subject "<command>"   # grade ANY implementation over the
                                                  # subject protocol (conformance/README.md)
+
+node bin/pc-browser.mjs subject < requests.jsonl  # this build, as a subject (what check.sh
+                                                 # proves before anything ships)
+
+node tools/wire-parity.mjs "<old>" "<new>"       # two builds, one wire: the same lines,
+                                                 # the same replies (the migration proof)
 ```
 
 Work lands on `dev`; `main` is the stable snapshot, as in `pc-tenant` and
