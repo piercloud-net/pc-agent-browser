@@ -1,0 +1,196 @@
+{
+  "schema": "pc-agent-browser/conformance/1",
+  "note": "Cases both implementations run. 'requires: pure' means no browser: the runner maps the case's kind to its own function and compares. 'requires: browser' is run by hand, never in hosted CI. The reference implementation of the pure kinds is conformance/run.mjs; a consumer's runner is its own file, in its own language.",
+  "cases": [
+    {
+      "id": "ops.table",
+      "kind": "ops-table",
+      "requires": "pure",
+      "note": "The runner passes its OWN op table: { \"<op>\": [\"<arg>\", ...] }. Every op marked required in schema/ops.json must be there with those args, and every op the runner lists must be in the schema (an op nobody wrote down is drift). An op marked planned may be absent.",
+      "expect": { "unknownOpIsDrift": true, "plannedMayBeAbsent": true }
+    },
+    {
+      "id": "lru.oldest-first",
+      "kind": "lru",
+      "requires": "pure",
+      "input": {
+        "maxContexts": 1,
+        "rows": [
+          { "name": "console:a", "used": 100, "pages": 0, "hold": false },
+          { "name": "console:b", "used": 200, "pages": 0, "hold": false },
+          { "name": "site:x:a", "used": 300, "pages": 1, "hold": false },
+          { "name": "console:c", "used": 50, "pages": 0, "hold": true }
+        ]
+      },
+      "expect": { "dispose": ["console:a"], "refused": "" }
+    },
+    {
+      "id": "lru.use-not-name",
+      "kind": "lru",
+      "requires": "pure",
+      "note": "Use, not birth and not the name, is what a bound may spend: the row touched last is the row kept, even when its name sorts first.",
+      "input": {
+        "maxContexts": 0,
+        "rows": [
+          { "name": "console:z", "used": 100, "pages": 0, "hold": false },
+          { "name": "console:a", "used": 200, "pages": 0, "hold": false }
+        ]
+      },
+      "expect": { "dispose": ["console:z", "console:a"], "refused": "" }
+    },
+    {
+      "id": "lru.born-is-the-fallback-for-used",
+      "kind": "lru",
+      "requires": "pure",
+      "note": "A row created and never touched again orders by born.",
+      "input": {
+        "maxContexts": 1,
+        "rows": [
+          { "name": "never-touched", "born": 100, "used": null, "pages": 0, "hold": false },
+          { "name": "touched", "born": 50, "used": 500, "pages": 0, "hold": false }
+        ]
+      },
+      "expect": { "dispose": ["never-touched"], "refused": "" }
+    },
+    {
+      "id": "lru.tie-breaks-by-name",
+      "kind": "lru",
+      "requires": "pure",
+      "input": {
+        "maxContexts": 0,
+        "rows": [
+          { "name": "console:z", "used": 100, "pages": 0, "hold": false },
+          { "name": "console:b", "used": 100, "pages": 0, "hold": false }
+        ]
+      },
+      "expect": { "dispose": ["console:b", "console:z"], "refused": "" }
+    },
+    {
+      "id": "lru.a-held-jar-survives-an-empty-moment",
+      "kind": "lru",
+      "requires": "pure",
+      "input": {
+        "maxContexts": 0,
+        "rows": [
+          { "name": "held", "used": 1, "pages": 0, "hold": true },
+          { "name": "spare", "used": 2, "pages": 0, "hold": false }
+        ]
+      },
+      "expect": { "dispose": ["spare"], "refused": "" }
+    },
+    {
+      "id": "lru.a-jar-with-a-page-is-not-spare",
+      "kind": "lru",
+      "requires": "pure",
+      "input": {
+        "maxContexts": 0,
+        "rows": [
+          { "name": "busy", "used": 1, "pages": 1, "hold": false },
+          { "name": "busy2", "used": 2, "pages": 2, "hold": false }
+        ]
+      },
+      "expect": { "dispose": [], "refused": "" }
+    },
+    {
+      "id": "lru.never-dispose-the-last-context",
+      "kind": "lru",
+      "requires": "pure",
+      "note": "Disposing is only safe when it leaves the browser a context: on the laptop a window closed is the session stopped, over a pipe the last target going away can end the process.",
+      "input": {
+        "maxContexts": 0,
+        "lastContext": true,
+        "rows": [{ "name": "only", "used": 1, "pages": 0, "hold": false }]
+      },
+      "expect": { "dispose": [], "refused": "last-context" }
+    },
+    {
+      "id": "ledger.row",
+      "kind": "ledger-row",
+      "requires": "pure",
+      "note": "The row both sides write. 'used' falls back to 'born'; browserContextId is per-process and never an identity.",
+      "input": { "name": "console:memdiet8", "agent": "", "born": 1766000000, "used": null, "hold": false, "browserContextId": "8f0a" },
+      "expect": { "name": "console:memdiet8", "agent": "", "born": 1766000000, "used": 1766000000, "hold": false, "orderKey": 1766000000 }
+    },
+    {
+      "id": "webauthn.options",
+      "kind": "webauthn-options",
+      "requires": "pure",
+      "note": "The exact map the ceremony adds. A consumer's builder must produce exactly these keys and values: an extra field is drift, a missing one is a ceremony that fails on a site that checks it.",
+      "expect": {
+        "protocol": "ctap2",
+        "transport": "internal",
+        "hasResidentKey": true,
+        "hasUserVerification": true,
+        "isUserVerified": true,
+        "automaticPresenceSimulation": true,
+        "defaultBackupEligibility": true,
+        "defaultBackupState": true
+      }
+    },
+    {
+      "id": "webauthn.credential",
+      "kind": "webauthn-credential",
+      "requires": "pure",
+      "note": "credentialId and userHandle are STANDARD base64 (the url-safe spelling is what a naive implementation produces and what the browser refuses); privateKey is PKCS#8 DER; signCount is max(stored, floor) + 1.",
+      "input": {
+        "credentialIdB64": "AAECAwQFBgcICQoLDA0ODw==",
+        "rpId": "console.piercloud.net",
+        "privateKeyPkcs8B64": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg",
+        "userHandleB64": "bWVtZGlldDg=",
+        "discoverable": true,
+        "signCountStored": 10,
+        "signCountFloor": 100002
+      },
+      "expect": {
+        "credentialId": "AAECAwQFBgcICQoLDA0ODw==",
+        "isResidentCredential": true,
+        "rpId": "console.piercloud.net",
+        "privateKey": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg",
+        "userHandle": "bWVtZGlldDg=",
+        "signCount": 100003
+      }
+    },
+    {
+      "id": "url.schemes",
+      "kind": "url-scheme",
+      "requires": "pure",
+      "note": "The browser is for the web: a bare host is read as https, about:blank is allowed, and every scheme that could read the zone's files or run script in the driver's name is refused. 'why' is a tag, not the sentence.",
+      "cases": [
+        { "in": "example.com", "expect": { "ok": true, "url": "https://example.com/" } },
+        { "in": "https://example.com/a?b=1", "expect": { "ok": true, "url": "https://example.com/a?b=1" } },
+        { "in": "http://example.com/", "expect": { "ok": true, "url": "http://example.com/" } },
+        { "in": "about:blank", "expect": { "ok": true, "url": "about:blank" } },
+        { "in": "about:blank?x", "expect": { "ok": false, "why": "about" } },
+        { "in": "file:///etc/passwd", "expect": { "ok": false, "why": "scheme" } },
+        { "in": "javascript:alert(1)", "expect": { "ok": false, "why": "scheme" } },
+        { "in": "data:text/html,<h1>x</h1>", "expect": { "ok": false, "why": "scheme" } },
+        { "in": "   ", "expect": { "ok": false, "why": "empty" } },
+        { "in": "https://", "expect": { "ok": false, "why": "parse" } }
+      ]
+    },
+    {
+      "id": "reply.shape",
+      "kind": "reply-shape",
+      "requires": "pure",
+      "note": "One request, one reply, one id echoed. A line that is not JSON and an op nobody implements are refusals with a tag, never a silent drop: a request that is not answered is a link that hangs.",
+      "cases": [
+        { "in": "not json at all", "expect": { "kind": "not-json" } },
+        { "in": { "id": 3, "op": "no-such-op" }, "expect": { "id": 3, "ok": false, "kind": "unknown-op" } },
+        { "in": { "id": 4, "op": "navigate", "args": { "url": "example.com" } }, "expect": { "id": 4, "ok": true } }
+      ]
+    },
+    {
+      "id": "memory.gate",
+      "kind": "memory-gate",
+      "requires": "pure",
+      "note": "The slice's own bound: a context is refused when creating it would leave less than the configured headroom under memory.high. 'max' (unbounded) and a missing reading both answer 'allowed' -- a driver that cannot read its cgroup must not refuse work it cannot measure, and status says the reading is missing.",
+      "cases": [
+        { "high": 471859200, "current": 104857600, "headroom": 100663296, "expect": "allowed" },
+        { "high": 471859200, "current": 419430400, "headroom": 100663296, "expect": "refused" },
+        { "high": "max", "current": 5368709120, "headroom": 100663296, "expect": "allowed" },
+        { "high": null, "current": null, "headroom": 100663296, "expect": "allowed" },
+        { "high": 471859200, "current": null, "headroom": 100663296, "expect": "allowed" }
+      ]
+    }
+  ]
+}
