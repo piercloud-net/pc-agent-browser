@@ -4,6 +4,15 @@ The agent browser's shared contract: one Helium pin, one ops vocabulary, one set
 context (jar) semantics, one passkey ceremony — `pin/`, `schema/`, `spec/`,
 `conformance/` — for **two implementations that stay two**.
 
+> **This is changing, on purpose.** Owner ruling 2026-12-21T02:41Z (*"why no code in
+> pc-agent-browser? why not publish both there and let them share their primitives
+> and checks?"*) makes this repo the ONE implementation, published as signed tagged
+> releases and installed by both consumers. Issue #7 carries the ten-step migration
+> and the threat-model line that keeps the laptop's auth surface out of the tenant's
+> image; the sections below describe the contract as it stands until each step lands.
+> Today's state: no runtime code yet — the reference runner and the subject protocol
+> are how the migration is graded (step 1).
+
 Owner ruling (2026-12-21 02:02Z, B): one shared agent-browser **core**, used by both
 
 | side | where | what it is |
@@ -84,7 +93,11 @@ cases that need one (`"requires": "browser"`, run by hand, never in hosted CI).
 ## Working on this repo
 
 ```sh
-tools/check.sh          # the reference runner + the pin/schema cross-checks (offline)
+tools/check.sh          # the reference runner (both arms), the mutant proof, and the
+                        # pin/schema cross-checks -- all offline
+
+node conformance/run.mjs --subject "<command>"   # grade ANY implementation over the
+                                                 # subject protocol (conformance/README.md)
 ```
 
 Work lands on `dev`; `main` is the stable snapshot, as in `pc-tenant` and

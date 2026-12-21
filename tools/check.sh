@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # tools/check.sh — the checks this repo owes a consumer: the case file is
-# discriminating, the pin is a pin, and the schema and the cases still agree.
+# discriminating (and the harness that grades with it can SEE a difference), the
+# pin is a pin, and the schema and the cases still agree.
 #
 # This is what BOTH consumers' CI runs (on their vendored copy). It is offline by
 # design: nothing here reaches the network, so a red is this repo's, never
@@ -88,7 +89,19 @@ if missing:
 print("ok: pin %s (amd64+arm64), %d ops, %d cases, kinds %s" % (version, len(schema.get("ops") or {}), len(cases.get("cases") or []), ",".join(sorted(kinds))))
 PY
 
-# 3. The specs are referenced from the README, so a file that stops being read is
+# 3. The subject protocol is answerable AND the harness can see a difference
+#    (issue #7, step 1). The first line proves a consumer can be graded over the
+#    wire at all; the loop proves the grading DISCRIMINATES -- a harness that says
+#    ok to a mutant says ok to everything, and every kind gets one mutant.
+node conformance/run.mjs --subject "node conformance/subject.mjs" >/dev/null \
+  || fail 'conformance/subject.mjs did not answer the cases over the subject protocol'
+for kind in ops-table lru ledger-row webauthn-options webauthn-credential url-scheme reply-shape memory-gate; do
+  if node conformance/run.mjs --subject "node conformance/subject.mjs --break $kind" >/dev/null 2>&1; then
+    fail "the runner graded a $kind mutant as correct: it cannot see a difference, so its ok means nothing"
+  fi
+done
+
+# 4. The specs are referenced from the README, so a file that stops being read is
 #    visible in the diff that orphans it.
 for spec in spec/contexts.md spec/webauthn.md spec/launch.md pin/helium.json schema/ops.json conformance/cases.json; do
   grep -q -- "$(basename -- "$spec")" README.md || fail "README.md does not name $spec"
