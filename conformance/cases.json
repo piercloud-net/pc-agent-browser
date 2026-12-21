@@ -172,11 +172,11 @@
       "id": "reply.shape",
       "kind": "reply-shape",
       "requires": "pure",
-      "note": "One request, one reply, one id echoed. A line that is not JSON and an op nobody implements are refusals with a tag, never a silent drop: a request that is not answered is a link that hangs.",
+      "note": "One request, one reply, one id echoed. A line that is not JSON and an op nobody implements are refusals with a tag, never a silent drop: a request that is not answered is a link that hangs. The valid request is 'status', the one op every implementation answers without a browser: a case that needs a browser to prove a reply shape would only ever be runnable by hand.",
       "cases": [
         { "in": "not json at all", "expect": { "kind": "not-json" } },
         { "in": { "id": 3, "op": "no-such-op" }, "expect": { "id": 3, "ok": false, "kind": "unknown-op" } },
-        { "in": { "id": 4, "op": "navigate", "args": { "url": "example.com" } }, "expect": { "id": 4, "ok": true } }
+        { "in": { "id": 4, "op": "status", "args": {} }, "expect": { "id": 4, "ok": true } }
       ]
     },
     {
