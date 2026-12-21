@@ -58,10 +58,10 @@
     "forget": { "slice": "required", "args": { "context": "string, optional" }, "result": ["forgotten"], "note": "no context: stop the browser and delete the whole profile -- every jar it held. With a context: dispose that jar alone." },
     "stop": { "slice": "required", "args": {}, "result": ["running"] },
     "context": {
-      "slice": "planned",
+      "slice": "required",
       "args": { "name": "string, the caller's vocabulary, e.g. console:memdiet8", "agent": "string, optional, whose jar", "hold": "boolean, optional" },
       "result": ["name", "browserContextId", "created", "url", "title", "contexts"],
-      "note": "see spec/contexts.md. 'planned' means the contract is fixed and the slice driver does not implement it yet; the consumer's conformance test refuses the day an op marked required is missing, and is green while it is planned."
+      "note": "see spec/contexts.md. Every page op takes an optional args.context and answers with the context it used; a name this browser never opened is a refusal, never somebody else's session. Reuse is by name and by a LIVE browser context (a row whose context died with the process is gone, not resurrected). 'planned' meant the contract was fixed before the code; the slice driver implements it as of pc-tenant day/agent-browser-share, and the consumer's conformance test refuses the day an op marked required is missing."
     },
     "passkey": {
       "slice": "planned",
