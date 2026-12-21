@@ -1,14 +1,23 @@
 #!/usr/bin/env node
 // The reference runner: the executable form of spec/contexts.md, spec/webauthn.md
-// and schema/ops.json. It runs the PURE kinds against a reference implementation
-// that lives in this file, so the cases are proven discriminating and executable
-// in the repo that owns them. A consumer writes its own runner; this one is not
-// imported by anyone.
+// and schema/ops.json.
 //
 // usage: node conformance/run.mjs [--cases path] [--schema path]
+//                                  [--subject "<command>"] [--timeout ms]
+//
+// TWO ARMS, ONE SET OF CASES:
+//   * no --subject: the pure kinds run against the reference implementation in
+//     conformance/reference.mjs, in this process. That proves the cases are
+//     executable and discriminating inside the repo that owns them.
+//   * --subject "<command>": the same cases are asked over the subject protocol
+//     (conformance/README.md, "Subjects") of an ARBITRARY implementation --
+//     a consumer's, or this repo's own bundle. A subject never sees a case's
+//     expectation, only its input.
+import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { answer as referenceAnswer } from "./reference.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -19,186 +28,190 @@ function arg(name, fallback) {
 
 const casesPath = arg("--cases", join(here, "cases.json"));
 const schemaPath = arg("--schema", join(here, "..", "schema", "ops.json"));
+const subject = arg("--subject", "");
+const timeoutMs = Number(arg("--timeout", "60000")) || 60000;
 const cases = JSON.parse(readFileSync(casesPath, "utf8")).cases;
 const schema = JSON.parse(readFileSync(schemaPath, "utf8"));
 
-// --- the reference implementation of the pure kinds ------------------------
-// LRU selection, exactly as spec/contexts.md states it.
-function selectDisposals({ rows = [], maxContexts = 0, lastContext = false } = {}) {
-  const spare = rows.filter((row) => (row.pages ?? 0) === 0 && row.hold !== true);
-  const excess = spare.length - Math.max(0, Number(maxContexts) || 0);
-  if (excess <= 0) return { dispose: [], refused: "" };
-  // Never empty the browser: disposing the last context ends the process.
-  if (lastContext && spare.length === rows.length) return { dispose: [], refused: "last-context" };
-  const ordered = [...spare].sort((a, b) => {
-    const used = (a.used ?? a.born ?? 0) - (b.used ?? b.born ?? 0);
-    if (used !== 0) return used;
-    return String(a.name) < String(b.name) ? -1 : String(a.name) > String(b.name) ? 1 : 0;
-  });
-  return { dispose: ordered.slice(0, excess).map((row) => row.name), refused: "" };
-}
-
-function normaliseRow(row) {
-  const born = Number(row.born) || 0;
-  const used = Number(row.used) || born;
-  return { name: String(row.name), agent: String(row.agent ?? ""), born, used, hold: row.hold === true, orderKey: used };
-}
-
-const WEBAUTHN_OPTIONS = {
-  protocol: "ctap2",
-  transport: "internal",
-  hasResidentKey: true,
-  hasUserVerification: true,
-  isUserVerified: true,
-  automaticPresenceSimulation: true,
-  defaultBackupEligibility: true,
-  defaultBackupState: true,
-};
-
-function toCredential(input) {
-  const stored = Number(input.signCountStored) || 0;
-  const floor = Number(input.signCountFloor) || 0;
-  return {
-    credentialId: String(input.credentialIdB64),
-    isResidentCredential: input.discoverable === true,
-    rpId: String(input.rpId),
-    privateKey: String(input.privateKeyPkcs8B64),
-    userHandle: String(input.userHandleB64),
-    signCount: Math.max(stored, floor) + 1,
-  };
-}
-
-const ALLOWED = new Set(["http:", "https:", "about:"]);
-function checkUrl(raw) {
-  const text = String(raw ?? "").trim();
-  if (text === "") return { why: "empty" };
-  let url;
-  try {
-    url = new URL(/^[a-z][a-z0-9+.-]*:/i.test(text) ? text : `https://${text}`);
-  } catch {
-    return { why: "parse" };
+/** What the runner ASKS, per case: the case's input and never its expectation.
+ * A subject handed the answer proves nothing, so the expectation is stripped
+ * here, once, rather than trusted to every subject. */
+function requestFor(testCase) {
+  const request = { kind: testCase.kind };
+  if (testCase.kind === "ops-table") return { ...request, schema };
+  if (Array.isArray(testCase.cases)) {
+    return { ...request, cases: testCase.cases.map(({ expect: _expect, ...input }) => input) };
   }
-  if (!ALLOWED.has(url.protocol)) return { why: "scheme" };
-  if (url.protocol === "about:" && url.href !== "about:blank") return { why: "about" };
-  return { url: url.href };
+  if (testCase.input !== undefined) return { ...request, input: testCase.input };
+  return request;
 }
 
-const OPS = {
-  status: [], start: [], navigate: ["url"], back: [], snapshot: [], click: ["ref"], type: ["text"],
-  key: ["key"], scroll: [], mouse: ["type", "x", "y"], insert: ["text"], screenshot: [], screencast: [],
-  forget: [], stop: [], context: ["name"], passkey: ["action"],
-};
-
-function replyFor(line) {
-  if (typeof line === "string") {
-    try {
-      JSON.parse(line);
-    } catch {
-      return { ok: false, kind: "not-json" };
-    }
-  }
-  const request = typeof line === "string" ? JSON.parse(line) : line;
-  const id = request?.id;
-  if (!Object.hasOwn(OPS, String(request?.op))) return { id, ok: false, kind: "unknown-op" };
-  return { id, ok: true };
-}
-
-function gate({ high, current, headroom }) {
-  // No reading, or an unbounded cgroup: never refuse work that cannot be measured.
-  if (high === null || high === undefined || high === "max") return "allowed";
-  if (current === null || current === undefined) return "allowed";
-  return Number(high) - Number(current) >= Number(headroom) ? "allowed" : "refused";
-}
-
-// --- comparison -----------------------------------------------------------
+// --- judging one answer ----------------------------------------------------
 const diffs = [];
-function compare(where, got, want) {
-  if (want !== null && typeof want === "object") {
-    if (got === null || typeof got !== "object") {
-      diffs.push(`${where}: expected an object, got ${JSON.stringify(got)}`);
+function fail(where, message) {
+  diffs.push(`${where}: ${message}`);
+}
+
+/** Field for field, a missing field as loudly as a wrong one, and an extra field
+ * as drift (webauthn-options says why: a naive builder that adds a field is a
+ * ceremony that fails on a site that checks the map). */
+function walk(where, got, want) {
+  if (Array.isArray(want)) {
+    if (!Array.isArray(got) || got.length !== want.length) {
+      fail(where, `expected ${want.length} item(s) ${JSON.stringify(want)}, got ${JSON.stringify(got)}`);
       return;
     }
-    for (const [key, value] of Object.entries(want)) compare(`${where}.${key}`, got[key], value);
-    for (const key of Object.keys(got)) if (!(key in want)) diffs.push(`${where}.${key}: unexpected field ${JSON.stringify(got[key])}`);
+    want.forEach((item, index) => walk(`${where}[${index}]`, got[index], item));
     return;
   }
-  if (JSON.stringify(got) !== JSON.stringify(want)) diffs.push(`${where}: expected ${JSON.stringify(want)}, got ${JSON.stringify(got)}`);
+  if (want !== null && typeof want === "object") {
+    if (got === null || typeof got !== "object" || Array.isArray(got)) {
+      fail(where, `expected an object, got ${JSON.stringify(got)}`);
+      return;
+    }
+    for (const [key, value] of Object.entries(want)) walk(`${where}.${key}`, got[key], value);
+    for (const key of Object.keys(got)) if (!(key in want)) fail(`${where}.${key}`, `unexpected field ${JSON.stringify(got[key])}`);
+    return;
+  }
+  if (JSON.stringify(got) !== JSON.stringify(want)) fail(where, `expected ${JSON.stringify(want)}, got ${JSON.stringify(got)}`);
 }
 
-for (const testCase of cases) {
-  if (testCase.requires === "browser") continue;
+/** The one rule the ops-table case pins, applied to whichever table it is
+ * handed: every op the schema marks required exists, and every op the table
+ * carries is in the schema. A planned op may be absent -- that is how the
+ * contract lands before the code. */
+function judgeTable(where, ops) {
+  if (ops === null || typeof ops !== "object" || Array.isArray(ops)) {
+    fail(where, `expected an op table, got ${JSON.stringify(ops)}`);
+    return;
+  }
+  for (const [op, spec] of Object.entries(schema.ops ?? {})) {
+    if (spec.slice === "required" && !Object.hasOwn(ops, op)) fail(where, `${op} is required by schema/ops.json and the table has no such op`);
+  }
+  for (const op of Object.keys(ops)) {
+    if (!Object.hasOwn(schema.ops ?? {}, op)) fail(where, `the table carries ${op}, which schema/ops.json does not name (an op nobody wrote down is drift)`);
+  }
+}
+
+/** A case row, named the way its own fields name it: the four kinds shape their
+ * rows differently and a failure line has to say which one it is. */
+function rowLabel(row, index) {
+  if (typeof row.in === "string" || typeof row.in === "number") return JSON.stringify(row.in);
+  if (row.in !== undefined) return JSON.stringify(row.in);
+  if (row.high !== undefined) return `high=${JSON.stringify(row.high)},current=${JSON.stringify(row.current)}`;
+  return String(index);
+}
+
+/** One answer, judged against one case. */
+function judge(testCase, got) {
   const where = testCase.id;
-  switch (testCase.kind) {
-    case "ops-table": {
-      for (const [op, spec] of Object.entries(schema.ops)) {
-        if (spec.slice !== "required") continue;
-        if (!Object.hasOwn(OPS, op)) diffs.push(`${where}: ${op} is required by the schema and the reference table has no such op`);
-        for (const argName of spec.args ? Object.keys(spec.args) : []) {
-          // The schema names the args a caller may pass; an op whose args are all optional
-          // lists them too, so the check is "the op exists", not "every arg is required".
-          void argName;
+  if (testCase.kind === "ops-table") {
+    judgeTable(where, got?.ops);
+    return;
+  }
+  if (Array.isArray(testCase.cases)) {
+    if (!Array.isArray(got) || got.length !== testCase.cases.length) {
+      fail(where, `expected ${testCase.cases.length} row(s), got ${Array.isArray(got) ? `${got.length} row(s)` : JSON.stringify(got)}`);
+      return;
+    }
+    testCase.cases.forEach((row, index) => {
+      const at = `${where}[${rowLabel(row, index)}]`;
+      // A row whose expectation is a scalar (memory-gate's "allowed"/"refused") is
+      // compared whole; an object row is compared key by key, and the
+      // implementation's own extra keys are its business (a reply may carry more
+      // than the shape case asks about).
+      if (row.expect === null || typeof row.expect !== "object") {
+        walk(at, got[index], row.expect);
+        return;
+      }
+      for (const [key, want] of Object.entries(row.expect)) walk(`${at}.${key}`, got[index]?.[key], want);
+    });
+    return;
+  }
+  walk(where, got, testCase.expect);
+}
+
+// --- the subject arm -------------------------------------------------------
+/** Ask a whole case file's worth of requests of one subject process, over the
+ * subject protocol: one JSON line out, one JSON line back, ids echoed. */
+async function askSubject(requests) {
+  const answers = new Map();
+  const command = subject;
+  const child = spawn(command, { shell: true, stdio: ["pipe", "pipe", "pipe"] });
+  let stderrTail = "";
+  child.stderr.on("data", (chunk) => {
+    stderrTail = (stderrTail + chunk.toString("utf8")).slice(-4000);
+  });
+  let buffer = "";
+  const settled = new Promise((resolve) => {
+    child.stdout.on("data", (chunk) => {
+      buffer += chunk.toString("utf8");
+      let at;
+      while ((at = buffer.indexOf("\n")) !== -1) {
+        const line = buffer.slice(0, at);
+        buffer = buffer.slice(at + 1);
+        if (line.trim() === "") continue;
+        let message;
+        try {
+          message = JSON.parse(line);
+        } catch {
+          continue;
         }
+        answers.set(message.id, message);
       }
-      for (const op of Object.keys(OPS)) {
-        if (!Object.hasOwn(schema.ops, op)) diffs.push(`${where}: the reference table has ${op}, the schema does not (an op nobody wrote down is drift)`);
-      }
-      break;
+    });
+    child.once("exit", resolve);
+    child.once("error", resolve);
+    setTimeout(resolve, timeoutMs).unref?.();
+  });
+  child.stdin.on("error", () => undefined);
+  for (const request of requests) child.stdin.write(`${JSON.stringify(request)}\n`);
+  child.stdin.end();
+  await settled;
+  // A subject still running past the bound is the harness's problem, not the
+  // case's: end it, and say so rather than grading the answers that arrived.
+  if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+  if (child.exitCode !== 0 && answers.size < requests.length) {
+    fail("subject", `${command} exited ${child.exitCode ?? child.signalCode} after ${answers.size}/${requests.length} answer(s)${stderrTail.trim() ? ": " + stderrTail.trim().split("\n").slice(-3).join(" | ") : ""}`);
+  }
+  return answers;
+}
+
+// --- the run ---------------------------------------------------------------
+const graded = cases.filter((testCase) => testCase.requires !== "browser");
+const skipped = cases.length - graded.length;
+
+if (subject === "") {
+  for (const testCase of graded) {
+    let got;
+    try {
+      got = referenceAnswer(requestFor(testCase));
+    } catch (error) {
+      fail(testCase.id, `the reference implementation could not answer: ${String(error?.message ?? error)}`);
+      continue;
     }
-    case "lru": {
-      compare(where, selectDisposals(testCase.input), testCase.expect);
-      break;
+    judge(testCase, got);
+  }
+} else {
+  const requests = graded.map((testCase) => ({ id: testCase.id, ...requestFor(testCase) }));
+  const answers = await askSubject(requests);
+  for (const testCase of graded) {
+    const message = answers.get(testCase.id);
+    if (!message) {
+      fail(testCase.id, "the subject answered nothing");
+      continue;
     }
-    case "ledger-row": {
-      compare(where, normaliseRow(testCase.input), testCase.expect);
-      break;
+    if (message.ok !== true) {
+      fail(testCase.id, `the subject refused it: ${String(message.error ?? "no reason given")}`);
+      continue;
     }
-    case "webauthn-options": {
-      compare(where, WEBAUTHN_OPTIONS, testCase.expect);
-      break;
-    }
-    case "webauthn-credential": {
-      compare(where, toCredential(testCase.input), testCase.expect);
-      break;
-    }
-    case "url-scheme": {
-      for (const row of testCase.cases) {
-        const got = checkUrl(row.in);
-        const want = row.expect;
-        if (want.ok) {
-          if (got.url !== want.url) diffs.push(`${where}[${JSON.stringify(row.in)}]: expected url ${want.url}, got ${JSON.stringify(got)}`);
-        } else if (got.why !== want.why) {
-          diffs.push(`${where}[${JSON.stringify(row.in)}]: expected why=${want.why}, got ${JSON.stringify(got)}`);
-        }
-      }
-      break;
-    }
-    case "reply-shape": {
-      for (const row of testCase.cases) {
-        const got = replyFor(row.in);
-        const want = row.expect;
-        for (const key of Object.keys(want)) {
-          if (JSON.stringify(got[key]) !== JSON.stringify(want[key])) {
-            diffs.push(`${where}[${JSON.stringify(row.in)}].${key}: expected ${JSON.stringify(want[key])}, got ${JSON.stringify(got[key])}`);
-          }
-        }
-      }
-      break;
-    }
-    case "memory-gate": {
-      for (const row of testCase.cases) {
-        const got = gate(row);
-        if (got !== row.expect) diffs.push(`${where}[high=${JSON.stringify(row.high)},current=${JSON.stringify(row.current)}]: expected ${row.expect}, got ${got}`);
-      }
-      break;
-    }
-    default:
-      diffs.push(`${where}: unknown kind ${JSON.stringify(testCase.kind)} -- a runner that does not know a kind is behind the contract`);
+    judge(testCase, message.answer);
   }
 }
 
 if (diffs.length > 0) {
   for (const line of diffs) console.error(`FAIL ${line}`);
-  console.error(`${diffs.length} difference(s) against ${casesPath}`);
+  console.error(`${diffs.length} difference(s) against ${casesPath}${subject === "" ? "" : ` (subject: ${subject})`}`);
   process.exit(1);
 }
-console.log(`ok: ${cases.length} case(s) against ${casesPath}`);
+console.log(`ok: ${graded.length} case(s)${skipped > 0 ? `, ${skipped} skipped (needs a browser)` : ""} against ${casesPath}${subject === "" ? "" : ` (subject: ${subject})`}`);
