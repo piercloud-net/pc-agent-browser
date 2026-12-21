@@ -46,6 +46,13 @@ function requestFor(testCase) {
   return request;
 }
 
+/** The kinds this runner knows. Closed on purpose: a case whose kind is not here
+ * is a runner behind the contract, and it must fail rather than fall through to
+ * a comparison that happens to hold. */
+const KINDS = new Set([
+  "ops-table", "lru", "ledger-row", "webauthn-options", "webauthn-credential", "url-scheme", "reply-shape", "memory-gate",
+]);
+
 // --- judging one answer ----------------------------------------------------
 const diffs = [];
 function fail(where, message) {
@@ -105,6 +112,10 @@ function rowLabel(row, index) {
 /** One answer, judged against one case. */
 function judge(testCase, got) {
   const where = testCase.id;
+  if (!KINDS.has(testCase.kind)) {
+    fail(where, `kind ${JSON.stringify(testCase.kind)} is not one this runner knows -- a runner behind the contract fails, it does not skip`);
+    return;
+  }
   if (testCase.kind === "ops-table") {
     judgeTable(where, got?.ops);
     return;
