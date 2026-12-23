@@ -34,17 +34,46 @@ import { pathToFileURL } from "node:url";
 // jars.ts, memory.ts). The engine itself is the next thing to split -- launch, cdp, the
 // Browser class -- and it stays in one file until the laptop needs those halves (issue #7,
 // step 8).
-import { HELIUM, PROFILE, WIDTH, HEIGHT, NAV_TIMEOUT_MS, TEXT_MAX, REFS_MAX } from "./config.ts";
+import { HELIUM, PROFILE, WIDTH, HEIGHT, NAV_TIMEOUT_MS, OP_DEADLINE_MS, LAUNCH_TIMEOUT_MS, HARD_STOP_GRACE_MS, SLOW_OP_MS, TEXT_MAX, REFS_MAX } from "./config.ts";
 import { out, log } from "./log.ts";
-import { checkUrl } from "./url.ts";
+import { checkUrl, frameUrlAllowed } from "./url.ts";
 import { MAX_CONTEXTS, CONTEXT_HEADROOM_MIB, nowSeconds, normaliseRow, selectDisposals, readLedger, writeLedger } from "./jars.ts";
-import { memoryGate, memoryCurrent } from "./memory.ts";
+import { memoryGate, memoryCurrent, memoryNote } from "./memory.ts";
+
+// The deadline of the request being handled (set in handle(); Infinity when an
+// exported op is called directly by a contract case).
+let opDeadline = Infinity;
+const opRemaining = (cap = Infinity) => {
+  const byOp = opDeadline === Infinity ? Infinity : opDeadline - Date.now();
+  return Math.max(1, Math.min(cap, byOp));
+};
+
+/** The last lines of a Helium stderr capture as one line an error can carry:
+ * the cause is usually the last thing the process said, not the timeout. */
+function stderrSnippet(text, max = 600) {
+  const lines = String(text ?? "")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "");
+  const tail = lines.slice(-3).join(" | ");
+  return tail.length > max ? tail.slice(-max) : tail;
+}
+
+/** What a Helium exit (or a spawn that never became a process) says, with the
+ * stderr tail attached: "Helium exited (1): ..." names the cause a timeout hides. */
+function exitReason(stderr, exit) {
+  const tail = stderrSnippet(stderr);
+  if (exit?.error) return `Helium could not start: ${exit.error.message}${tail ? `: ${tail}` : ""}`;
+  const status = exit?.code !== undefined && exit?.code !== null ? exit.code : exit?.signal;
+  return `Helium exited (${status ?? "unknown"})${tail ? `: ${tail}` : ""}`;
+}
 
 class Cdp {
   constructor(write, read) {
     this.write = write;
     this.nextId = 1;
     this.pending = new Map();
+    this.closed = null;
     this.listeners = new Set();
     let buffer = Buffer.alloc(0);
     read.on("data", (chunk) => {
@@ -73,6 +102,9 @@ class Cdp {
   }
 
   send(method, params = {}, sessionId, timeoutMs = 30000) {
+    // A browser that is already gone must not make each later request wait out
+    // its own (30 s) timeout on a dead pipe: the exit reason IS the answer.
+    if (this.closed) return Promise.reject(this.closed);
     const id = this.nextId++;
     const frame = { id, method, params };
     if (sessionId) frame.sessionId = sessionId;
@@ -97,6 +129,7 @@ class Cdp {
   }
 
   failAll(error) {
+    if (!this.closed) this.closed = error;
     for (const { reject } of this.pending.values()) reject(error);
     this.pending.clear();
   }
@@ -200,6 +233,8 @@ class Browser {
     this.loadWaiters = [];
     this.dialog = null;
     this.starting = null;
+    // The current Helium child's last stderr, so an error can name what it said.
+    this.stderrTail = "";
     // THE JARS (pc-agent-browser spec/contexts.md): one entry per browser context this
     // driver opened, keyed by the caller's NAME (never by the CDP id, which is
     // per-process). "" is the profile's own context -- the one tab this browser has
@@ -211,14 +246,18 @@ class Browser {
   async start() {
     if (this.cdp) return;
     if (this.starting) return this.starting;
+    const deadline = opDeadline === Infinity ? Date.now() + OP_DEADLINE_MS : opDeadline;
     this.starting = (async () => {
       const wantSandbox = process.env.PC_BROWSER_SANDBOX !== "off";
       try {
-        await this.launch(wantSandbox);
+        await this.launch(wantSandbox, deadline);
       } catch (error) {
         if (!wantSandbox) throw error;
+        // A failed sandbox launch leaves no time or no need for the fallback when
+        // the request's own budget is already spent.
+        if (deadline - Date.now() < 1000) throw error;
         log(`the browser did not start with Chromium's sandbox (${error.message}); starting without it, the dev zone is the boundary`);
-        await this.launch(false);
+        await this.launch(false, deadline);
       }
     })();
     try {
@@ -228,7 +267,7 @@ class Browser {
     }
   }
 
-  async launch(sandbox) {
+  async launch(sandbox, deadline = Date.now() + OP_DEADLINE_MS) {
     if (!existsSync(HELIUM)) throw new Error(`no browser at ${HELIUM}`);
     mkdirSync(PROFILE, { recursive: true, mode: 0o700 });
     const args = [
@@ -260,63 +299,102 @@ class Browser {
     let stderr = "";
     child.stderr.on("data", (chunk) => {
       stderr = (stderr + chunk.toString("utf8")).slice(-4000);
+      this.stderrTail = stderr;
       if (process.env.PC_BROWSER_DEBUG === "1") process.stderr.write(chunk);
     });
-    const exited = new Promise((resolve) => child.once("exit", (code, signal) => resolve({ code, signal })));
+    // A spawn that never became a process (ENOENT, EACCES) fires 'error' and NO
+    // 'exit': both end the launch, and the error's message is the cause.
+    const exited = new Promise((resolve) => {
+      child.once("error", (error) => resolve({ error }));
+      child.once("exit", (code, signal) => resolve({ code, signal }));
+    });
     // A browser that dies mid-launch resets its pipes: that is the exit
     // below speaking, never a reason for this process to die.
     child.stdio[3].on("error", () => undefined);
     child.stdio[4].on("error", () => undefined);
-    child.on("error", () => undefined);
     const cdp = new Cdp(child.stdio[3], child.stdio[4]);
-    const ready = cdp.send("Browser.getVersion", {}, undefined, 15000);
-    const first = await Promise.race([ready.then((v) => ({ ok: v })), exited.then((e) => ({ exit: e }))]);
-    if (first.exit) {
-      const reason = stderr.split("\n").filter((line) => /sandbox|namespace|FATAL|error/i.test(line)).slice(-3).join(" | ") || `exit ${first.exit.code ?? first.exit.signal}`;
-      throw new Error(reason.slice(0, 600));
-    }
-    this.child = child;
-    this.cdp = cdp;
-    this.sandbox = sandbox;
-    exited.then(({ code, signal }) => {
-      log(`the browser exited (${code ?? signal})`);
-      cdp.failAll(new Error("the browser exited"));
+    // One launch attempt is bounded by both the request's budget and the launch's
+    // own ceiling: a slow CDP setup call can never outlive either.
+    const launchDeadline = Math.min(deadline, Date.now() + LAUNCH_TIMEOUT_MS);
+    const left = () => Math.max(1, launchDeadline - Date.now());
+    try {
+      const ready = cdp.send("Browser.getVersion", {}, undefined, left());
+      const first = await Promise.race([ready.then((value) => ({ ok: value })), exited]);
+      if (first.exit) throw new Error(exitReason(stderr, first.exit));
+      this.child = child;
+      this.cdp = cdp;
+      this.sandbox = sandbox;
+      this.targetId = null;
+      this.session = null;
+      this.stderrTail = stderr;
+      exited.then((exit) => {
+        const reason = exitReason(stderr, exit);
+        // The exit reason is the answer every later send on this pipe gets at
+        // once, instead of each waiting out its own 30 s timeout on a dead pipe.
+        cdp.failAll(new Error(reason));
+        if (this.child === child) {
+          // A load that was in flight is over too: nothing is coming to load.
+          this.releaseLoadWaiters();
+          log(`the browser exited: ${reason}`);
+          this.child = null;
+          this.cdp = null;
+          this.session = null;
+          out({ event: "exit", code: exit.code, signal: exit.signal });
+        }
+      });
+      cdp.listeners.add((message) => this.onEvent(message));
+      // DOWNLOADS STAY OFF IN THIS USER-SPLIT PR: turning them on is its own
+      // change with a size and count limit. When they do turn on they write only
+      // into SHARE and only through shareTarget/openShareFile (regular files
+      // only, no symlink following), because the agent can plant a symlink in
+      // SHARE that points into the profile.
+      await cdp.send("Browser.setDownloadBehavior", { behavior: "deny" }, undefined, left()).catch(() => undefined);
+      await cdp.send("Target.setDiscoverTargets", { discover: true }, undefined, left());
+      // The tab Helium opens by itself is not the one we drive (attaching to it
+      // can leave Page.enable unanswered): open our own and close the rest.
+      const created = await cdp.send("Target.createTarget", { url: "about:blank" }, undefined, left());
+      this.targetId = created.targetId;
+      const page = { targetId: created.targetId };
+      const { targetInfos } = await cdp.send("Target.getTargets", {}, undefined, left());
+      for (const info of targetInfos) {
+        if (info.type === "page" && info.targetId !== created.targetId) await cdp.send("Target.closeTarget", { targetId: info.targetId }, undefined, left()).catch(() => undefined);
+      }
+      const { sessionId } = await cdp.send("Target.attachToTarget", { targetId: page.targetId, flatten: true }, undefined, left());
+      this.session = sessionId;
+      this.pages.clear();
+      this.pages.set("", { name: "", targetId: page.targetId, sessionId, url: "about:blank", title: "" });
+      this.active = "";
+      await this.page("Page.enable", {}, left());
+      await this.page("Runtime.enable", {}, left());
+      await this.page("Page.addScriptToEvaluateOnNewDocument", { source: ONE_TAB_JS }, left());
+      await this.page("Emulation.setDeviceMetricsOverride", { width: WIDTH, height: HEIGHT, deviceScaleFactor: 1, mobile: false }, left());
+      await this.page("Emulation.setFocusEmulationEnabled", { enabled: true }, left()).catch(() => undefined);
+      // NOT startScreencast() here: its two CDP calls are bounded by the request's
+      // budget too, and a slow screenshot must not fail the launch (it used to kill
+      // the browser and retry it with --no-sandbox). OPS.screencast starts it.
+      log(`the browser is up (sandbox ${sandbox ? "on" : "off"})`);
+    } catch (error) {
+      // A failed launch leaves nothing behind for the --no-sandbox fallback to
+      // trip over (the profile's SingletonLock is held by the live process).
+      cdp.failAll(error);
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // already gone
+      }
       if (this.child === child) {
         this.child = null;
         this.cdp = null;
         this.session = null;
-        out({ event: "exit", code, signal });
+        this.sandbox = null;
       }
-    });
-    cdp.listeners.add((message) => this.onEvent(message));
-    await cdp.send("Browser.setDownloadBehavior", { behavior: "deny" }).catch(() => undefined);
-    await cdp.send("Target.setDiscoverTargets", { discover: true });
-    // The tab Helium opens by itself is not the one we drive (attaching to it
-    // can leave Page.enable unanswered): open our own and close the rest.
-    const created = await cdp.send("Target.createTarget", { url: "about:blank" });
-    this.targetId = created.targetId;
-    const page = { targetId: created.targetId };
-    const { targetInfos } = await cdp.send("Target.getTargets");
-    for (const info of targetInfos) {
-      if (info.type === "page" && info.targetId !== created.targetId) await cdp.send("Target.closeTarget", { targetId: info.targetId }).catch(() => undefined);
+      throw error;
     }
-    const { sessionId } = await cdp.send("Target.attachToTarget", { targetId: page.targetId, flatten: true });
-    this.session = sessionId;
-    this.pages.clear();
-    this.pages.set("", { name: "", targetId: page.targetId, sessionId, url: "about:blank", title: "" });
-    this.active = "";
-    await this.page("Page.enable");
-    await this.page("Runtime.enable");
-    await this.page("Page.addScriptToEvaluateOnNewDocument", { source: ONE_TAB_JS });
-    await this.page("Emulation.setDeviceMetricsOverride", { width: WIDTH, height: HEIGHT, deviceScaleFactor: 1, mobile: false });
-    await this.page("Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => undefined);
-    if (this.screencast) await this.startScreencast();
-    log(`the browser is up (sandbox ${sandbox ? "on" : "off"})`);
   }
 
   page(method, params = {}, timeoutMs) {
     if (!this.cdp || !this.session) return Promise.reject(new Error("the browser is not running"));
-    return this.cdp.send(method, params, this.session, timeoutMs);
+    return this.cdp.send(method, params, this.session, opRemaining(timeoutMs ?? 30000));
   }
 
   /** Point every page op at one jar. "" is the profile's own tab. */
@@ -342,14 +420,14 @@ class Browser {
   }
 
   async browserContexts() {
-    const answer = await this.cdp.send("Target.getBrowserContexts").catch(() => ({ browserContextIds: [] }));
+    const answer = await this.cdp.send("Target.getBrowserContexts", {}, undefined, opRemaining(5000)).catch(() => ({ browserContextIds: [] }));
     return Array.isArray(answer.browserContextIds) ? answer.browserContextIds : [];
   }
 
   /** How many pages each browser context holds, from the browser's own list: the
    * ledger's row is this driver's memory, and this is the fact. */
   async pagesPerContext() {
-    const { targetInfos } = await this.cdp.send("Target.getTargets").catch(() => ({ targetInfos: [] }));
+    const { targetInfos } = await this.cdp.send("Target.getTargets", {}, undefined, opRemaining(5000)).catch(() => ({ targetInfos: [] }));
     const counts = new Map();
     for (const info of targetInfos) {
       if (info.type !== "page") continue;
@@ -431,9 +509,9 @@ class Browser {
       );
     }
     await this.reap({ keep: wanted });
-    const { browserContextId } = await this.cdp.send("Target.createBrowserContext", { disposeOnDetach: false });
-    const created = await this.cdp.send("Target.createTarget", { url: "about:blank", browserContextId });
-    const { sessionId } = await this.cdp.send("Target.attachToTarget", { targetId: created.targetId, flatten: true });
+    const { browserContextId } = await this.cdp.send("Target.createBrowserContext", { disposeOnDetach: false }, undefined, opRemaining(10000));
+    const created = await this.cdp.send("Target.createTarget", { url: "about:blank", browserContextId }, undefined, opRemaining(10000));
+    const { sessionId } = await this.cdp.send("Target.attachToTarget", { targetId: created.targetId, flatten: true }, undefined, opRemaining(10000));
     const setup = (method, params = {}) => this.cdp.send(method, params, sessionId).catch(() => undefined);
     await setup("Page.enable");
     await setup("Runtime.enable");
@@ -481,7 +559,13 @@ class Browser {
       this.loadWaiters = [];
       for (const resolve of waiters) resolve();
       this.refreshPage();
-    } else if (method === "Page.frameNavigated" && !params.frame.parentId) {
+    } else if (method === "Page.frameNavigated") {
+      const child = Boolean(params.frame.parentId);
+      if (!frameUrlAllowed(params.frame.url, { child })) {
+        this.leave(owner, params.frame.url);
+        return;
+      }
+      if (child) return;
       owner.url = params.frame.url;
       if (!mine) return;
       this.url = params.frame.url;
@@ -507,12 +591,24 @@ class Browser {
     }
   }
 
-  async refreshPage() {
+  /** A tab that reached an address no page may be on: back to about:blank. */
+  leave(page, from) {
+    log(`a page went to ${String(from).slice(0, 200)}, which this browser does not open; back to about:blank`);
+    page.url = "about:blank";
+    page.title = "";
+    if (page.name === this.active) {
+      this.url = page.url;
+      this.title = page.title;
+    }
+    this.cdp?.send("Page.navigate", { url: "about:blank" }, page.sessionId).catch(() => undefined);
+  }
+
+  async refreshPage(timeoutMs = 5000) {
     try {
       // The browser's own history entry, not the page's script context: a
       // page that reloads or replaces itself right after loading would answer
       // from the document that is going away.
-      const { currentIndex, entries } = await this.page("Page.getNavigationHistory", {}, 5000);
+      const { currentIndex, entries } = await this.page("Page.getNavigationHistory", {}, timeoutMs);
       const entry = entries[currentIndex];
       this.url = entry?.url ?? this.url;
       this.title = entry?.title ?? "";
@@ -543,9 +639,22 @@ class Browser {
     return answer.result.value;
   }
 
+  /** Every navigation waiting for a load event that will now never come: a browser
+   * that died under a page op is not going to fire Page.loadEventFired, and its
+   * waiter would sit out the request's whole budget before answering "ok" about a
+   * browser that is gone. MEASURED (lane agent-browser-pier): an OOM-killed Helium
+   * under one navigate made the navigate answer in 25 075 ms; with this it is the
+   * exit's own answer. */
+  releaseLoadWaiters() {
+    const waiters = this.loadWaiters;
+    this.loadWaiters = [];
+    for (const resolve of waiters) resolve();
+  }
+
   waitLoad(timeoutMs = NAV_TIMEOUT_MS) {
+    const wait = opRemaining(timeoutMs);
     return new Promise((resolve) => {
-      const timer = setTimeout(resolve, timeoutMs);
+      const timer = setTimeout(resolve, wait);
       this.loadWaiters.push(() => {
         clearTimeout(timer);
         resolve();
@@ -560,10 +669,17 @@ class Browser {
   }
 
   async startScreencast() {
-    await this.page("Page.startScreencast", { format: "jpeg", quality: 60, maxWidth: WIDTH, maxHeight: HEIGHT, everyNthFrame: 1 });
+    // A screencast that is ALREADY running is this call's own outcome, not its
+    // failure: Chromium answers "Screencast is already active" whenever a stop was
+    // lost (a killed link, an op cut by its budget), and failing the poll for that
+    // would leave the panel with no status at all while the browser was fine.
+    await this.page("Page.startScreencast", { format: "jpeg", quality: 60, maxWidth: WIDTH, maxHeight: HEIGHT, everyNthFrame: 1 }, 10000)
+      .catch((error) => {
+        if (!/already active/i.test(String(error?.message ?? error))) throw error;
+      });
     // Headless sends a frame only when something paints: send the current
     // view at once so a viewer that just arrived is not looking at nothing.
-    const shot = await this.page("Page.captureScreenshot", { format: "jpeg", quality: 60 }).catch(() => null);
+    const shot = await this.page("Page.captureScreenshot", { format: "jpeg", quality: 60 }, 10000).catch(() => null);
     if (shot) {
       this.seq += 1;
       out({ event: "frame", seq: this.seq, data: shot.data, width: WIDTH, height: HEIGHT, url: this.url, title: this.title });
@@ -575,6 +691,7 @@ class Browser {
     this.child = null;
     this.cdp = null;
     this.session = null;
+    this.releaseLoadWaiters();
     if (!child) return;
     child.kill("SIGTERM");
     const timer = setTimeout(() => child.kill("SIGKILL"), 3000);
@@ -684,16 +801,37 @@ export const OPS = {
   async navigate({ url }) {
     const checked = checkUrl(url);
     if (checked.error) throw new Error(checked.error);
-    await browser.start();
-    const load = browser.waitLoad();
-    const answer = await browser.page("Page.navigate", { url: checked.url }, NAV_TIMEOUT_MS);
-    // ERR_ABORTED is a navigation another one replaced (a click still landing,
-    // a redirect the page made itself): wait for whatever loads, then say where
-    // the page is. Every other error is the page's and is reported.
-    if (answer.errorText && answer.errorText !== "net::ERR_ABORTED") throw new Error(`could not open ${checked.url}: ${answer.errorText}`);
-    await load;
-    await browser.refreshPage();
-    return pageState();
+    const deadline = opDeadline === Infinity ? Date.now() + OP_DEADLINE_MS : opDeadline;
+    const left = () => Math.max(1, deadline - Date.now());
+    // One op, one budget: a stuck launch or CDP call must answer with what
+    // stalled inside the front's cut, not hang until the link is killed.
+    const within = (promise, what) => {
+      promise.catch(() => undefined);
+      let timer;
+      const expiry = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${what} did not answer within ${OP_DEADLINE_MS / 1000} s`)), left());
+      });
+      return Promise.race([promise, expiry]).finally(() => clearTimeout(timer));
+    };
+    try {
+      await within(browser.start(), "starting the browser");
+      const load = browser.waitLoad(left());
+      const answer = await browser.page("Page.navigate", { url: checked.url }, Math.min(NAV_TIMEOUT_MS, left()));
+      // ERR_ABORTED is a navigation another one replaced (a click still landing,
+      // a redirect the page made itself): wait for whatever loads, then say where
+      // the page is. Every other error is the page's and is reported.
+      if (answer.errorText && answer.errorText !== "net::ERR_ABORTED") throw new Error(answer.errorText);
+      await load;
+      await browser.refreshPage(Math.min(5000, left()));
+      return pageState();
+    } catch (error) {
+      const detail = String(error?.message ?? error);
+      const tail = stderrSnippet(browser.stderrTail);
+      // When the browser said something before it stopped answering, the error
+      // carries it: "Page.navigate timed out (Helium said: ...)" names the cause.
+      const said = tail !== "" && !detail.includes(tail) ? ` (Helium said: ${tail})` : "";
+      throw new Error(`could not open ${checked.url}: ${detail}${said}`);
+    }
   },
   async back() {
     await browser.start();
@@ -775,10 +913,16 @@ export const OPS = {
   },
   async screencast({ on }) {
     browser.screencast = Boolean(on);
-    if (!browser.cdp) return { screencast: browser.screencast, running: false };
-    if (browser.screencast) await browser.startScreencast();
-    else await browser.page("Page.stopScreencast").catch(() => undefined);
-    return { screencast: browser.screencast, running: true };
+    if (browser.screencast) {
+      // Asking for the live view is asking for the browser: never return
+      // running:true while only the driver link is alive.
+      await browser.start();
+      await browser.startScreencast();
+      return { screencast: true, running: true };
+    }
+    if (!browser.cdp) return { screencast: false, running: false };
+    await browser.page("Page.stopScreencast").catch(() => undefined);
+    return { screencast: false, running: true };
   },
   async forget({ context } = {}) {
     const wanted = String(context ?? "").trim();
@@ -806,7 +950,7 @@ export const OPS = {
 /** The ops that read or write a page, and therefore need the jar resolved first. */
 const PAGE_OPS = new Set(["navigate", "back", "snapshot", "click", "type", "key", "scroll", "mouse", "insert", "screenshot"]);
 
-async function handle(line) {
+async function handle(line, receivedAt = Date.now()) {
   let request;
   try {
     request = JSON.parse(line);
@@ -820,14 +964,39 @@ async function handle(line) {
     out({ id, ok: false, error: `unknown op ${JSON.stringify(op)}` });
     return;
   }
+  // THE REQUEST'S OWN BUDGET, from when its line arrived: a request queued behind
+  // another answers "busy" at once instead of dying at the caller's 45 s bound.
+  const deadline = receivedAt + OP_DEADLINE_MS;
+  if (deadline - Date.now() <= 0) {
+    out({ id, ok: false, error: `the browser was busy with another request and could not start ${op} within ${OP_DEADLINE_MS / 1000} s; try again` });
+    return;
+  }
+  const previousDeadline = opDeadline;
+  opDeadline = deadline;
+  let timer;
   try {
     // ONE PLACE decides which jar an op acts on (pc-agent-browser spec/contexts.md):
     // args.context names it, absent means the profile's own tab, and a name this
     // browser never opened is a refusal rather than somebody else's session.
     if (PAGE_OPS.has(op)) await browser.activate(request.args?.context);
-    out({ id, ok: true, result: await run(request.args ?? {}) });
+    const work = run(request.args ?? {});
+    work.catch(() => undefined);
+    // The op's own bound answers first and names what stalled (an address, a stage);
+    // this one is the hard stop for the ops that have none, a moment later so it never
+    // talks over a better sentence.
+    const budget = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`the browser did not answer ${op} within ${OP_DEADLINE_MS / 1000} s; try again`)), Math.max(1, deadline + HARD_STOP_GRACE_MS - Date.now()));
+    });
+    out({ id, ok: true, result: await Promise.race([work, budget]) });
   } catch (error) {
     out({ id, ok: false, error: String(error?.message ?? error).slice(0, 1000) });
+  } finally {
+    clearTimeout(timer);
+    opDeadline = previousDeadline;
+    // From the line's ARRIVAL, not from this op's start: an op queued behind a slow
+    // one is slow for the caller too, and that wait was invisible before.
+    const took = Date.now() - receivedAt;
+    if (took >= SLOW_OP_MS) log(`${op} took ${took} ms${memoryNote()}`);
   }
 }
 
@@ -838,17 +1007,25 @@ async function handle(line) {
 // names in a test, which is the copy that goes stale. So the module exports what the
 // cases need (OPS, checkUrl) and reads stdin only when node was pointed at it.
 export function main() {
+  // Nothing this driver or Helium creates is for everyone. In the shared folder the
+  // setgid bit makes the group the agent's, so the agent reads those files; in the
+  // profile the group is the browser's own, under a 0700 home.
+  process.umask(0o007);
   // Requests run one at a time, in order: one tab, one pointer.
   let queue = Promise.resolve();
   const lines = createInterface({ input: process.stdin });
   lines.on("line", (line) => {
     if (line.trim() === "") return;
-    queue = queue.then(() => handle(line));
+    const receivedAt = Date.now();
+    queue = queue.then(() => handle(line, receivedAt));
   });
-  lines.on("close", async () => {
-    await queue.catch(() => undefined);
-    await browser.close().catch(() => undefined);
-    process.exit(0);
+  lines.on("close", () => {
+    // The end of stdin is the end: close the browser now even while a request
+    // is stuck in the queue (awaiting it kept the zone scope alive behind a
+    // hung navigate, and the next launch then hit "Unit pc-browser.scope was
+    // already loaded"). The timer is the last word if close() itself stalls.
+    setTimeout(() => process.exit(0), 4000).unref();
+    browser.close().catch(() => undefined).finally(() => process.exit(0));
   });
   for (const signal of ["SIGTERM", "SIGINT"]) {
     process.on(signal, async () => {
@@ -859,7 +1036,8 @@ export function main() {
   out({ event: "ready", pid: process.pid });
 }
 
-// The zone runs this as `node <zone>/driver.mjs`, so argv[1] is this file. An
-// import from anywhere else gets the exports and no stdin reader.
-const entry = process.argv[1] ? pathToFileURL(resolve(process.argv[1])).href : "";
-if (entry !== "" && entry === import.meta.url) main();
+// There is no entry guard here: the two entries are bin/pc-browser.mjs (this
+// repo: `node bin/pc-browser.mjs driver`) and the bundle's own footer
+// (tools/bundle.mjs, which the zone runs as `node <zone>/driver.mjs`). An import
+// from anywhere else gets the exports and no stdin reader, which is what a
+// conformance runner and pc-agentd's link test both do.
