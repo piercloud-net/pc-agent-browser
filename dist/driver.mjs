@@ -598,12 +598,14 @@ class Screen {
   /** Start the screen (idempotent), and hand back \":<n>\" when it answers. */
   async start(deadline = Date.now() + LAUNCH_TIMEOUT_MS) {
     if (DISPLAY_MODE !== "screen") return "";
-    // A server that has EXITED is not a server: -terminate ends it with Helium, so a relaunch
-    // finds this.child set and its process gone. exitCode/signalCode are set by then, and the
-    // exit handler above clears the rest; this arm is what makes the check ordered.
-    if (this.child && this.child.exitCode === null && this.child.signalCode === null) return this.display;
-    this.child = null;
-    this.display = "";
+    // REUSE NOTHING, AND LET THE OLD SERVER BE GONE FIRST (2026-12-23). This screen dies with
+    // its LAST CLIENT (-terminate), so a server still running when a new launch begins is the
+    // ORDINARY state after a browser death: alive for a moment, doomed. Handing Helium that
+    // :N would hand it a display that stops listening moments later — the relaunch that "keeps
+    // its sign-ins" would fail with nothing to see — and starting a second server beside a
+    // dying one makes two processes race for the same /tmp/.X<n>-lock. So the previous child
+    // is stopped and WAITED FOR (bounded), and then a number is asked for.
+    if (this.child) await this.stopAndWait();
     if (!existsSync(XVFB)) {
       throw new Error(
         `no X server at ${XVFB}: this launch shape runs the browser headed on a screen of its own, and the slice carries the server in the browser's tree (slice_browser's archive). PC_BROWSER_XVFB names it, and PC_BROWSER_DISPLAY=existing runs on the display this process was given instead.`,
@@ -682,6 +684,50 @@ class Screen {
       this.stop();
       throw error;
     }
+  }
+
+  /** stop(), but the caller waits: SIGTERM, a SIGKILL after a grace, and never longer than
+   * `ms`. start() uses it so the next server is not racing a dying one for a display number;
+   * stop() stays synchronous for the exit paths, where nothing follows. */
+  async stopAndWait(ms = 3000) {
+    const child = this.child;
+    if (!child) return;
+    if (child.exitCode === null && child.signalCode === null) {
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // already gone
+      }
+      const gone = await new Promise((resolve) => {
+        const timer = setTimeout(() => resolve(false), Math.max(1, ms - 1500));
+        child.once("exit", () => {
+          clearTimeout(timer);
+          resolve(true);
+        });
+      });
+      if (!gone) {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // already gone
+        }
+        await new Promise((resolve) => {
+          const timer = setTimeout(resolve, 1500);
+          child.once("exit", () => {
+            clearTimeout(timer);
+            resolve();
+          });
+        });
+      }
+    }
+    // The exit handler normally cleared these; a second call (or one landing mid-exit) is
+    // where the rest of the state is let go.
+    if (this.child === child) {
+      this.child = null;
+      this.display = "";
+    }
+    if (this.authority) rmSync(this.authority, { force: true });
+    this.authority = "";
   }
 
   stop() {
@@ -1082,6 +1128,12 @@ class Browser {
       } catch {
         // already gone
       }
+      // AND THE SCREEN LEAVES NOTHING BEHIND EITHER (2026-12-23). -terminate ends the server
+      // when its last client DISCONNECTS; a launch that failed before Helium ever connected
+      // leaves a server with no client to disconnect, so it would sit there for the life of
+      // the machine. The fallback re-launch below starts a screen of its own, so nothing is
+      // lost by ending this one here — and it is waited for, so the next start cannot race it.
+      await this.screen.stopAndWait();
       if (this.child === child) {
         this.child = null;
         this.cdp = null;

@@ -8,8 +8,12 @@ seat can hand it over with `PC_BROWSER_DISPLAY=existing`, and nothing else diffe
 ## The shape (`PC_BROWSER_DISPLAY=screen`, the default)
 
 ```
-Xvfb -auth <profile's dir>/xauthority -displayfd 3 -screen 0 1920x1080x24 \
-     -nolisten tcp -terminate -xkbdir <tree>/usr/share/X11/xkb     (src/browser.ts Screen)
+Xvfb -auth <profile's dir>/xauthority-<pid> -displayfd 3 -screen 0 1920x1080x24 \
+     -nolisten tcp -terminate [-xkbdir <tree>/usr/share/X11/xkb]   (src/browser.ts Screen)
+
+    the two brackets are the two things a consumer can move: -xkbdir is passed when that
+    directory exists (derived from the server's own path, or PC_BROWSER_XKB_DIR), and the
+    authority file is one per driver process, mode 0600, in the profile's directory.
 helium  --remote-debugging-pipe --user-data-dir=<profile> --window-size=1280,800
         --force-device-scale-factor=1 --renderer-process-limit=2 --disable-extensions
         --disable-component-extensions-with-background-pages
@@ -23,7 +27,10 @@ helium  --remote-debugging-pipe --user-data-dir=<profile> --window-size=1280,800
   piercloud slice has no desktop. So the display is the driver's child: an X server of a stated
   size, deleted with the browser (`-terminate` ends it when its last client does, and
   `close()` ends it either way). `-displayfd` is how the server says which display number it
-  took, so there is no race and no state file.
+  took: the number arrives on a pipe when the screen is ready, so the driver parses no log and
+  guesses no number. (The server keeps its own `/tmp/.X<n>-lock` while it runs, as any X server
+  does; the driver neither reads nor removes it. A previous server is stopped and waited for
+  before the next one starts, so two of them never race for it.)
 * **1920x1080, window 1280x800.** The screen is the laptop's own output and a 3 GiB piercloud's
   plausible panel; the window is not maximized on it. `--screen-info` is gone: with a real
   screen there is nothing to declare. (v0.1.2 had to declare it — see the table.)
@@ -103,14 +110,17 @@ from the display, one variant at a time:
 
 | shape | display PSS | browser PSS | UA | `(pointer: fine)` / hover | `hasFocus` | screen vs window |
 |---|---|---|---|---|---|---|
-| `--headless=new` + `--screen-info={1600x900}` (v0.1.2's argv) | 0 MiB | 447 MiB | **HeadlessChrome**/159 | false / false | true | 1600x900, window 1400x766 |
+| `--headless=new` + `--screen-info={1600x900}` (v0.1.2's argv) | 0 MiB | 447 MiB | **HeadlessChrome**/159 | false / false | true | 1600x900 declared, window 1280x800 (**the override**: `innerWidth` == `outerWidth`) |
 | **Xvfb 1600x900 (this)** | 46 MiB | 474 MiB | Chrome/159 | **true / true** | true | 1600x900, window 1280x800 at (96,10) |
 | **Xvfb 1920x1080 (this)** | 49 MiB | 454 MiB | Chrome/159 | **true / true** | true | 1920x1080, window 1280x800 at (192,60) |
 | sway `WLR_BACKENDS=headless` 1600x900 | 21 MiB | 514 MiB | Chrome/159 | false / false | **false** | 1600x900, window **1616x893** (bigger than the screen) |
 | weston `headless-backend` 1600x900 | 16 MiB | 496 MiB | Chrome/159 | false / false | **false** | 1600x900, window 1280x800 |
 
-The X server costs **about 50 MiB** over no display at all, and the whole browser is **about
-500 MiB** either way — a smaller compositor process does not make the total smaller. It is also
+The X server's own PSS was read at two moments in this work: **46-49 MiB** with a freshly
+painted page on it (this table, hand-run variants) and **19-20 MiB** through the engine between
+variants (tables b and c). It is one process measured twice, not two claims, and the browser at
+**about 500 MiB** dominates either way — a smaller compositor process does not make the total
+smaller. It is also
 the only one of the three that answers the pointer and focus honestly: a wlroots compositor
 needs a device created for it (uinput, which an unprivileged zone has not), and both compositors
 left the page unfocused, while sway put a window wider than its own output — the flaw v0.1.2
