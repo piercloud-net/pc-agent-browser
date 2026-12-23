@@ -34,7 +34,7 @@ import { pathToFileURL } from "node:url";
 // jars.ts, memory.ts). The engine itself is the next thing to split -- launch, cdp, the
 // Browser class -- and it stays in one file until the laptop needs those halves (issue #7,
 // step 8).
-import { HELIUM, PROFILE, WIDTH, HEIGHT, NAV_TIMEOUT_MS, OP_DEADLINE_MS, LAUNCH_TIMEOUT_MS, HARD_STOP_GRACE_MS, SLOW_OP_MS, TEXT_MAX, REFS_MAX } from "./config.ts";
+import { HELIUM, PROFILE, WIDTH, HEIGHT, NAV_TIMEOUT_MS, OP_DEADLINE_MS, LAUNCH_TIMEOUT_MS, HARD_STOP_GRACE_MS, SLOW_OP_MS, TEXT_MAX, REFS_MAX, profileRefusal } from "./config.ts";
 import { out, log } from "./log.ts";
 import { checkUrl, frameUrlAllowed } from "./url.ts";
 import { MAX_CONTEXTS, CONTEXT_HEADROOM_MIB, nowSeconds, normaliseRow, selectDisposals, readLedger, writeLedger } from "./jars.ts";
@@ -272,12 +272,24 @@ class Browser {
 
   async launch(sandbox, deadline = Date.now() + OP_DEADLINE_MS) {
     if (!existsSync(HELIUM)) throw new Error(`no browser at ${HELIUM}`);
+    // The profile is this browser's memory (cookies, sign-ins, the jar ledger). A profile in a
+    // temporary root is a memory a sweep deletes, so it is refused before anything is started
+    // into it; the default is never in one and only an override can be (src/config.ts).
+    const refused = profileRefusal(PROFILE);
+    if (refused) throw new Error(refused);
     mkdirSync(PROFILE, { recursive: true, mode: 0o700 });
     const args = [
       "--headless=new",
       "--remote-debugging-pipe",
       `--user-data-dir=${PROFILE}`,
       `--window-size=${WIDTH},${HEIGHT}`,
+      // THE SCREEN IS AT LEAST THE WINDOW (measured 2026-12-23). Left to itself, --headless=new
+      // states an 800x600 screen, so with --window-size=1280,800 a page read innerWidth 1272
+      // against screen.width 800 — a value no real machine reports. A headless browser's screen
+      // IS virtual, so it is
+      // stated here rather than left at a default: 320 and 100 px of desktop around a window that
+      // is not maximized, which is what the laptop's 1920x1080 output reports too.
+      `--screen-info={${WIDTH + 320}x${HEIGHT + 100}}`,
       "--force-device-scale-factor=1",
       "--renderer-process-limit=2",
       "--disable-extensions",
@@ -285,7 +297,19 @@ class Browser {
       // page is a renderer of ~110 MB that a capped browser cannot afford
       // (browser-unify measured eleven of them wedging the laptop's browser).
       "--disable-component-extensions-with-background-pages",
+      // --disable-gpu stays: a slice's zone has no GPU, so this only says what is true. It is NOT
+      // what removed WebGL — measured 2026-12-23, --headless=new reports no WebGL context at all
+      // with or without it (0 extensions, getContext('webgl') null), and that absence is the signal
+      // the laptop's 2026-12-10 ADR moved it off. --enable-unsafe-swiftshader is what gives it back:
+      // with it the same argv answers WebGL 1 and 2 through ANGLE/SwiftShader, 35 extensions,
+      // maxTexture 8192 — the real software renderer, reporting itself by name, which is what a
+      // machine with no usable GPU is. That last half is a DECLARATION this argv makes
+      // (--disable-gpu above), not a measurement of a slice: no slice was measured. If a zone
+      // ever has a usable GPU, drop --disable-gpu AND this flag together, or the browser would
+      // report a software renderer for hardware it has. The pin's Chromium 159 accepts this
+      // spelling (measured: the flag is in the build and the argv answers WebGL 1 and 2).
       "--disable-gpu",
+      "--enable-unsafe-swiftshader",
       "--disable-dev-shm-usage",
       "--disable-background-networking",
       "--disable-component-update",
