@@ -233,6 +233,9 @@ class Browser {
     this.loadWaiters = [];
     this.dialog = null;
     this.starting = null;
+    // The browser contexts whose jar page is being created right now (issue #16): a
+    // targetCreated for one of these is the jar's own page arriving before its reply.
+    this.jarPagesOpening = new Set<string>();
     // The current Helium child's last stderr, so an error can name what it said.
     this.stderrTail = "";
     // THE JARS (pc-agent-browser spec/contexts.md): one entry per browser context this
@@ -510,7 +513,15 @@ class Browser {
     }
     await this.reap({ keep: wanted });
     const { browserContextId } = await this.cdp.send("Target.createBrowserContext", { disposeOnDetach: false }, undefined, opRemaining(10000));
-    const created = await this.cdp.send("Target.createTarget", { url: "about:blank", browserContextId }, undefined, opRemaining(10000));
+    // Recorded BEFORE the create: its targetCreated event arrives first (issue #16).
+    this.jarPagesOpening.add(String(browserContextId));
+    let created;
+    try {
+      created = await this.cdp.send("Target.createTarget", { url: "about:blank", browserContextId }, undefined, opRemaining(10000));
+    } catch (error) {
+      this.jarPagesOpening.delete(String(browserContextId));
+      throw error;
+    }
     const { sessionId } = await this.cdp.send("Target.attachToTarget", { targetId: created.targetId, flatten: true }, undefined, opRemaining(10000));
     const setup = (method, params = {}) => this.cdp.send(method, params, sessionId).catch(() => undefined);
     await setup("Page.enable");
@@ -519,6 +530,7 @@ class Browser {
     await setup("Emulation.setDeviceMetricsOverride", { width: WIDTH, height: HEIGHT, deviceScaleFactor: 1, mobile: false });
     await setup("Emulation.setFocusEmulationEnabled", { enabled: true });
     this.pages.set(wanted, { name: wanted, targetId: created.targetId, sessionId, url: "about:blank", title: "" });
+    this.jarPagesOpening.delete(String(browserContextId));
     const kept = readLedger().filter((entry) => entry.name !== wanted);
     kept.push({ name: wanted, agent: String(agent ?? ""), born: nowSeconds(), used: nowSeconds(), hold: hold === true, browserContextId });
     writeLedger(kept);
@@ -537,6 +549,13 @@ class Browser {
       for (const page of this.pages.values()) {
         if (page.targetId === extra.targetId) return;
       }
+      // THE PAGE OF A JAR BEING OPENED RIGHT NOW (pc-agent-browser #16, 2026-12-23).
+      // Target.createTarget answers AFTER the browser has announced the target, so the
+      // jar's own page reached this arm before openContext could register it, and the
+      // rule below closed it: a jar opened, the ledger said pages: 0, and every page op
+      // in it answered "Session with given id not found". A jar mid-open is a fact
+      // this process knows and the event does not, so it is recorded before the call.
+      if (this.jarPagesOpening.has(String(extra.browserContextId ?? ""))) return;
       this.cdp.send("Target.closeTarget", { targetId: extra.targetId }).catch(() => undefined);
       const checked = checkUrl(extra.url);
       if (checked.url && checked.url !== "about:blank") this.page("Page.navigate", { url: checked.url }).catch(() => undefined);

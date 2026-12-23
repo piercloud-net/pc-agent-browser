@@ -1,6 +1,6 @@
 {
   "name": "pc-agent-browser",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "The agent browser: one Helium pin, one ops wire, one set of jar and passkey primitives, and the cases both consumers are graded by.",
   "type": "module",
