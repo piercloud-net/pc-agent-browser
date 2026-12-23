@@ -98,20 +98,42 @@ arm64 tree and this engine. The page asked itself and POSTed its own JSON to a l
 collector, so nothing was read through the CDP connection under test. `PSS` is the fair
 per-process sum from `smaps_rollup`; one variant at a time, nothing else running.
 
+**a. Choosing the display server.** The same Helium, the same page and the same argv apart
+from the display, one variant at a time:
+
 | shape | display PSS | browser PSS | UA | `(pointer: fine)` / hover | `hasFocus` | screen vs window |
 |---|---|---|---|---|---|---|
-| `--headless=new` + `--screen-info={1600x900}` (before) | 0 MiB | 447 MiB | **HeadlessChrome**/159 | false / false | true | 1600x900, window 1400x766 |
+| `--headless=new` + `--screen-info={1600x900}` (v0.1.2's argv) | 0 MiB | 447 MiB | **HeadlessChrome**/159 | false / false | true | 1600x900, window 1400x766 |
 | **Xvfb 1600x900 (this)** | 46 MiB | 474 MiB | Chrome/159 | **true / true** | true | 1600x900, window 1280x800 at (96,10) |
 | **Xvfb 1920x1080 (this)** | 49 MiB | 454 MiB | Chrome/159 | **true / true** | true | 1920x1080, window 1280x800 at (192,60) |
 | sway `WLR_BACKENDS=headless` 1600x900 | 21 MiB | 514 MiB | Chrome/159 | false / false | **false** | 1600x900, window **1616x893** (bigger than the screen) |
 | weston `headless-backend` 1600x900 | 16 MiB | 496 MiB | Chrome/159 | false / false | **false** | 1600x900, window 1280x800 |
 
-So the X server costs **about 50 MiB** over no display at all, and the whole browser is
-**about 500 MiB** either way — a smaller compositor process does not make the total smaller.
-It is also the only one of the three that answers the pointer and focus honestly: a wlroots
-compositor needs a device created for it (uinput, which an unprivileged zone has not), and both
-compositors left the page unfocused, while sway put a window wider than its own output — the
-flaw v0.1.2 took off the laptop.
+The X server costs **about 50 MiB** over no display at all, and the whole browser is **about
+500 MiB** either way — a smaller compositor process does not make the total smaller. It is also
+the only one of the three that answers the pointer and focus honestly: a wlroots compositor
+needs a device created for it (uinput, which an unprivileged zone has not), and both compositors
+left the page unfocused, while sway put a window wider than its own output — the flaw v0.1.2
+took off the laptop.
+
+**b. Through the engine, with the tree built from the release's own `.deb` lock** (each `.deb`
+verified against the lock's sha256 before it was extracted — pc-tenant's builder does the same),
+so this is the shape a slice runs and not a hand-built one. Rollback shape vs the shipped one:
+
+| the engine, one navigate of the same page | display PSS | browser PSS | UA | pointer / hover | `hasFocus` | inner vs outer | screen |
+|---|---|---|---|---|---|---|---|
+| `PC_BROWSER_DISPLAY=headless` (rollback) | 0 MiB | 511 MiB | **HeadlessChrome**/159 | false / false | true | **1280x800 == 1280x800** (the override) | 1920x1080 |
+| `PC_BROWSER_DISPLAY=screen` (shipped) | 19 MiB | 543 MiB | Chrome/159 | **true / true** | true | 1272x730 inside 1280x800 | 1920x1080 |
+
+The headless row's `innerWidth` equals its `outerWidth` exactly: an override states the viewport
+and a window that has chrome cannot. That is the one number a page can read to tell an emulated
+viewport from a real window, and the shipped shape does not have it.
+
+**c. A 3 GiB slice's whole working set** (the owner's check, same sandbox, one cgroup): the pinned
+bb 0.51.1-nightly (the slices' own version) + the engine's driver + the headed browser with the
+live view on. `memory.current` 1.73 GiB and **peak 1.79 GiB of 3 GiB**; PSS bb 0.95-1.05 GiB,
+Helium 0.30 GiB idle and 0.51 GiB with the screencast running, X server 20 MiB, driver 16 MiB.
+bb is the largest consumer, and the live view costs the browser about 200 MiB.
 
 Everything else the page reported was identical between the two shapes: `navigator.webdriver`
 false, UA-CH brands *Google Chrome 159 / Chromium 159 / "Not/A)Brand 8"* with `architecture`
