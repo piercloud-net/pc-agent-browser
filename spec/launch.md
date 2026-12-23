@@ -29,8 +29,11 @@ helium  --remote-debugging-pipe --user-data-dir=<profile> --window-size=1280,800
   `close()` ends it either way). `-displayfd` is how the server says which display number it
   took: the number arrives on a pipe when the screen is ready, so the driver parses no log and
   guesses no number. (The server keeps its own `/tmp/.X<n>-lock` while it runs, as any X server
-  does; the driver neither reads nor removes it. A previous server is stopped and waited for
-  before the next one starts, so two of them never race for it.)
+  does; the driver neither reads nor removes it. A server this driver still holds is stopped
+  and `waited for` before the next launch asks for a number, so the relaunch after a browser
+  death cannot inherit a display that is on its way out. The one path that does not wait is
+  `close()`: the browser is already gone, `-terminate` ends the server with its last client,
+  and the driver that signalled it is exiting itself.)
 * **1920x1080, window 1280x800.** The screen is the laptop's own output and a 3 GiB piercloud's
   plausible panel; the window is not maximized on it. `--screen-info` is gone: with a real
   screen there is nothing to declare. (v0.1.2 had to declare it — see the table.)
