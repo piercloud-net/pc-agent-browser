@@ -91,10 +91,11 @@ The counter is read from the **authenticator**, not from the assertion:
    on the laptop (which opens a socket per tab).
 3. **A backgrounded ceremony never settles.** No error, no credential; the
    promise simply never resolves. The ceremony's page must be the active page,
-   and it must not be demoted mid-flight. On a headless slice there is no window
-   to activate, so the *invariant* ports and the call does not: the ceremony runs
-   on the tab that is in front (the driver's one page, or the context's page),
-   and the op refuses to run two ceremonies at once.
+   and it must not be demoted mid-flight. Since 2026-12-23 the slice HAS a window
+   (spec/launch.md: headed on the driver's own X screen), so the invariant is the
+   call's too: the page an op is about is activated (`showOnScreen`,
+   `Target.activateTarget`) before the op runs, and the op refuses to run two
+   ceremonies at once. The headless rollback shape keeps the old asymmetry.
 4. **Cookies live in the context; a virtual authenticator does not.** `WebAuthn.enable`
    and `addCredential` work in **any** context, so a credential can be added to
    whichever page session you hold — but the cookie that says "you are signed in"

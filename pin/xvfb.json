@@ -1,0 +1,18 @@
+{
+  "schema": "pc-agent-browser/screen/1",
+  "name": "xvfb",
+  "version": "2:21.1.12-1ubuntu1.9",
+  "source": "Ubuntu noble, universe, at the snapshot pc-tenant's slice_browser debs.lock resolves (20261220T000000Z)",
+  "pool": "pool/universe/x/xorg-server",
+  "assets": {
+    "amd64": {
+      "deb": "xvfb_21.1.12-1ubuntu1.9_amd64.deb",
+      "sha256": "2011271eabcc2eb460e99995c5ef26e46633e87d04f570e305b62f178f7b452c"
+    },
+    "arm64": {
+      "deb": "xvfb_21.1.12-1ubuntu1.9_arm64.deb",
+      "sha256": "15827310fc6f356ba8259b102301f5417264f742a9abf3bd7f3487dc1c5ad42c"
+    }
+  },
+  "why": "The screen the browser is headed on (spec/launch.md). It is NOT carried by this artifact: the consumer's tree carries it, exactly as it carries Helium, and pc-tenant's slice_browser archive builds that tree from a .deb lock. This file is what a consumer's row for it is held to — the version and the two architectures' bytes — so 'the screen is on' means one pinned server and not whatever apt had that day. A consumer whose tree does not carry it fails the launch with a message that names this file."
+}

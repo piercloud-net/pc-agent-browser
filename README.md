@@ -66,8 +66,9 @@ reach the engine as a subprocess. A consumer pins *this repo* by tag, commit and
 dist/driver.mjs          the engine, one file, plain ESM, node builtins only
 conformance/cases.json   the cases    \  unchanged by a release: a consumer's
 schema/ops.json          the wire     /  existing VENDORED lines stay valid
-pin/helium.json          the pin
-SHA256SUMS               the sha256 of the four above (path + digest, in that order)
+pin/helium.json          the browser's pin
+pin/xvfb.json            the screen's pin (the X server a consumer's tree carries, spec/launch.md)
+SHA256SUMS               the sha256 of the five above (path + digest, in that order)
 ```
 
 A consumer vendors the bytes — no fetch at converge time, for the reason the slice's

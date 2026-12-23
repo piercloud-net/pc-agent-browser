@@ -25,8 +25,8 @@
     "status": {
       "slice": "required",
       "args": {},
-      "result": ["running", "sandbox", "url", "title", "screencast", "seq", "memory", "contexts"],
-      "note": "memory is the driver's own cgroup reading (memory.current/high/max); contexts is the ledger's rows, least-recently-used last"
+      "result": ["running", "sandbox", "url", "title", "screencast", "seq", "memory", "display", "screen", "contexts"],
+      "note": "memory is the driver's own cgroup reading (memory.current/high/max); display is the screen the browser is on (\":N\" when this driver started its own X server, \"\" when it has no display) and screen is that server's size; contexts is the ledger's rows, least-recently-used last"
     },
     "start": {
       "slice": "required",
