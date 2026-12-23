@@ -50,6 +50,28 @@ One JSON file, one read-modify-write under `flock`, one atomic rewrite
   the new process did not vouch for is gone. Both sides name that state in their
   status ("`forgotten`: every jar this browser held"), and neither pretends a
   jar survived a restart.
+* **A SIGN-IN THAT MUST LAST LIVES IN THE PROFILE, NOT IN A JAR** (measured
+  2026-12-23). The line above is the whole reason: a jar is per-process, so the
+  browser dying — a crash, the laptop's own watchdog replacing a browser that
+  stopped answering, `systemd-oomd` picking the biggest leaf, a reboot — takes
+  every jar with it and the next run starts as a stranger to every site. The
+  default context is the only memory that outlives the process, because it is the
+  profile on disk. So: a jar is for a borrowed identity that must be kept apart
+  (a tenant's console, a second account); a step whose *value* is being a browser
+  the site has seen before runs in the default context. On the laptop that is
+  `cdp.py --shared` / `CDP_SHARED_CONTEXT=1`; `soft_authn.py signin --context
+  default` and `pc_update_approve.py` (whose default is `default`) already do it,
+  and **`console_login.py` is the deliberate counter-example**: a tenant's console
+  session lives in `console:<alias>`, and the default context is never read for a
+  tenant and never written (`console_login.py:83-84`). The rule is "the identity the
+  step's value depends on": the machine's own standing sign-in goes in the profile,
+  a borrowed one does not.
+* **A profile in a swept root is not a memory.** `src/config.ts` carries the
+  measured version of this (an override under `/tmp`, `/var/tmp`, `/dev/shm` or
+  `$TMPDIR` is refused at launch, by name), and the rule the consumer keeps is:
+  the profile lives on persistent storage, mode 0700, one per machine — inside a
+  piercloud, one per piercloud — and never in a backup or a log that leaves the
+  machine without saying so. It is the tenant's sign-ins, not a cache.
 * `browserContextId` is per-process and is never a stable identity across
   processes. Only `name` is.
 

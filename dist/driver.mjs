@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// pc-browser 0.1.1 -- the agent browser, one file, node builtins only.
+// pc-browser 0.1.2 -- the agent browser, one file, node builtins only.
 //
 //   node pc-browser.mjs           the driver: the JSON-lines wire schema/ops.json
 //                                 describes (ops/1) on stdin/stdout. What a slice's
@@ -25,6 +25,48 @@ import { pathToFileURL } from "node:url";
 
 export const HELIUM = process.env.PC_BROWSER_BIN || "/opt/pc-browser/helium/chrome";
 export const PROFILE = process.env.PC_BROWSER_PROFILE || `${process.env.HOME || "/var/lib/pc-browser"}/.pc-browser/profile`;
+
+/**
+ * THE PROFILE IS THE BROWSER'S MEMORY, AND A MEMORY IN A SWEPT ROOT IS NOT ONE.
+ *
+ * Cookies, sign-ins, storage and the jar ledger live in the profile. A profile under a
+ * temporary root is emptied by whatever sweeps that root: the laptop's own scratch root
+ * (/data/tmp) has deleted a lane's whole folder once (2026-12-23 07:38Z, recorded in
+ * pc-host's user-walk RECIPE), and pc-reclaim-tmp.sh drops /data/tmp entries after 7 days,
+ * or after 12 hours when the root filesystem is under 20 GiB free — which it was all day on
+ * 2026-12-23 (/data 17 GiB free at 16:17Z, 14 GiB at 17:46Z, so the valve stays open).
+ * The default above is never in one of those roots; an OVERRIDE that
+ * puts the memory there is refused by name, at launch, before a browser is started into it:
+ * a sign-in that a sweep can delete is worse than no sign-in, because it looks kept.
+ *
+ * Refused roots: TMPDIR when it is set (it is what "the temp dir" means to this process),
+ * and any path with a /tmp, /var/tmp or /dev/shm segment. A root that some other reaper
+ * sweeps cannot be known here, so this is a floor, not a proof: the rule the consumer
+ * keeps is that the profile lives on persistent storage and 0700.
+ */
+const TEMP_SEGMENTS = ["/tmp/", "/var/tmp/", "/dev/shm/"];
+
+export function profileRefusal(profile = PROFILE, tmpdir = process.env.TMPDIR || "")                {
+  const withSlash = profile.endsWith("/") ? profile : profile + "/";
+  const roots = new Set        ();
+  for (const seg of TEMP_SEGMENTS) roots.add(seg);
+  if (tmpdir) {
+    const t = tmpdir.endsWith("/") ? tmpdir : tmpdir + "/";
+    if (t.length > 1) roots.add(t);
+  }
+  // The MOST SPECIFIC match names the refusal: this machine's TMPDIR is /data/tmp, which
+  // contains /tmp/ as a substring, and "under /tmp/" would send an operator looking in the
+  // wrong place. Longest root first.
+  const matched = [...roots].filter((r) => withSlash.startsWith(r) || withSlash.includes(r)).sort((a, b) => b.length - a.length);
+  // Say which of the two it is: a path that merely CONTAINS a temp segment (a scratch root
+  // under /data/tmp) is not "under /tmp", and an operator reading the refusal has to be able
+  // to find the segment we mean.
+  for (const root of matched) {
+    const where = withSlash.startsWith(root) ? `is under ${root}` : `contains ${root}`;
+    return `the profile ${profile} ${where}, a temporary root: a swept profile is a browser that forgets its sign-ins, so this one is not started into. Point PC_BROWSER_PROFILE at persistent storage (mode 0700), one profile per machine — inside the piercloud, one per piercloud.`;
+  }
+  return null;
+}
 // The one folder the browser user and the agent share (slice_browser_share in
 // the role): regular files only, opened with no symlink following. The agent
 // can plant a symlink here that points into the profile; a browser-side open
@@ -651,12 +693,24 @@ class Browser {
 
   async launch(sandbox, deadline = Date.now() + OP_DEADLINE_MS) {
     if (!existsSync(HELIUM)) throw new Error(`no browser at ${HELIUM}`);
+    // The profile is this browser's memory (cookies, sign-ins, the jar ledger). A profile in a
+    // temporary root is a memory a sweep deletes, so it is refused before anything is started
+    // into it; the default is never in one and only an override can be (src/config.ts).
+    const refused = profileRefusal(PROFILE);
+    if (refused) throw new Error(refused);
     mkdirSync(PROFILE, { recursive: true, mode: 0o700 });
     const args = [
       "--headless=new",
       "--remote-debugging-pipe",
       `--user-data-dir=${PROFILE}`,
       `--window-size=${WIDTH},${HEIGHT}`,
+      // THE SCREEN IS AT LEAST THE WINDOW (measured 2026-12-23). Left to itself, --headless=new
+      // states an 800x600 screen, so with --window-size=1280,800 a page read innerWidth 1272
+      // against screen.width 800 — a value no real machine reports. A headless browser's screen
+      // IS virtual, so it is
+      // stated here rather than left at a default: 320 and 100 px of desktop around a window that
+      // is not maximized, which is what the laptop's 1920x1080 output reports too.
+      `--screen-info={${WIDTH + 320}x${HEIGHT + 100}}`,
       "--force-device-scale-factor=1",
       "--renderer-process-limit=2",
       "--disable-extensions",
@@ -664,7 +718,19 @@ class Browser {
       // page is a renderer of ~110 MB that a capped browser cannot afford
       // (browser-unify measured eleven of them wedging the laptop's browser).
       "--disable-component-extensions-with-background-pages",
+      // --disable-gpu stays: a slice's zone has no GPU, so this only says what is true. It is NOT
+      // what removed WebGL — measured 2026-12-23, --headless=new reports no WebGL context at all
+      // with or without it (0 extensions, getContext('webgl') null), and that absence is the signal
+      // the laptop's 2026-12-10 ADR moved it off. --enable-unsafe-swiftshader is what gives it back:
+      // with it the same argv answers WebGL 1 and 2 through ANGLE/SwiftShader, 35 extensions,
+      // maxTexture 8192 — the real software renderer, reporting itself by name, which is what a
+      // machine with no usable GPU is. That last half is a DECLARATION this argv makes
+      // (--disable-gpu above), not a measurement of a slice: no slice was measured. If a zone
+      // ever has a usable GPU, drop --disable-gpu AND this flag together, or the browser would
+      // report a software renderer for hardware it has. The pin's Chromium 159 accepts this
+      // spelling (measured: the flag is in the build and the argv answers WebGL 1 and 2).
       "--disable-gpu",
+      "--enable-unsafe-swiftshader",
       "--disable-dev-shm-usage",
       "--disable-background-networking",
       "--disable-component-update",
