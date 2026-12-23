@@ -165,3 +165,12 @@ Consequences the slice must keep true, and nothing in it asserts today:
 * **A jar is not a privacy boundary against the person.** Contexts separate
   cookies and storage between *accounts*; they do not separate the agent from the
   person sharing the browser, and they are not a memory boundary at all.
+
+* **A jar's page arrives before its reply (issue #16, 2026-12-23).** `Target.createTarget`
+  answers *after* the browser has announced the target, so a jar's own page reached the
+  one-tab rule's arm first, was not yet in `pages`, and was closed as "some other second
+  page": the jar opened, `status.contexts` said `pages: 0`, and every page op in it
+  answered *Session with given id not found*. The rule now spares the page of a context
+  this process is opening at that moment. A consumer sees only the fixed behaviour, but
+  the fact is worth writing down: **the tab rule is decided against what the driver
+  knows, and an event is not knowledge until the driver has recorded it.**
