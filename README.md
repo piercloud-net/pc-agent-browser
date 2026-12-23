@@ -1,19 +1,19 @@
 # pc-agent-browser
 
-The agent browser's shared contract: one Helium pin, one ops vocabulary, one set of
-context (jar) semantics, one passkey ceremony — `pin/`, `schema/`, `spec/`,
-`conformance/` — for **two implementations that stay two**.
+The agent browser: **one implementation**, published as a tagged release and installed by
+both consumers — the engine in `src/`, the artifact in `dist/driver.mjs`, one Helium pin,
+one ops vocabulary, one set of context (jar) semantics, one passkey ceremony, and the
+cases that grade every build (`pin/`, `schema/`, `spec/`, `conformance/`).
 
-> **This is changing, on purpose.** Owner ruling 2026-12-21T02:41Z (*"why no code in
-> pc-agent-browser? why not publish both there and let them share their primitives
-> and checks?"*) makes this repo the ONE implementation, published as signed tagged
-> releases and installed by both consumers. Issue #7 carries the ten-step migration
-> and the threat-model line that keeps the laptop's auth surface out of the tenant's
-> image; the sections below describe the contract as it stands until each step lands.
-> Today's state: **step 2 landed.** The engine lives here — `src/` + `bin/pc-browser.mjs`
-> — ported line for line from the slice's `driver.mjs` and graded by the cases; nothing
-> consumes it yet, because pc-tenant keeps running its own copy of the driver until step
-> 5 switches it to a release.
+> **Where this is, 2026-12-23.** Owner ruling 2026-12-21T02:41Z (*"why no code in
+> pc-agent-browser? why not publish both there and let them share their primitives and
+> checks?"*); issue #7 carries the ten-step migration and the threat-model line.
+> **v0.1.0 is the first release.** It carries today's engine — the 2026-12-21 port plus
+> every change the slice's driver took after it, so the artifact is not a snapshot of the
+> port but of the driver as it stands — and pc-tenant vendors it byte for byte in place of
+> its own `driver.mjs`. The laptop is **not** converted yet: it still runs its Python on
+> `:9333` and reaches nothing here (steps 7 and 8). The threat-model line holds: no
+> provider login, no keychain, no unlock/approve ceremony enters the artifact.
 
 Owner ruling (2026-12-21 02:02Z, B): one shared agent-browser **core**, used by both
 
@@ -22,18 +22,19 @@ Owner ruling (2026-12-21 02:02Z, B): one shared agent-browser **core**, used by 
 | the laptop | `pc-host/tools/verification-browser` (`cdp.py`, `console_login.py`) | the operator's tooling: a headed Helium on `:9333` behind a private sway output, per-lane pages and per-tenant jars, the passkey ceremonies, ~40 files of provider logins |
 | the slice | `pc-tenant` `ansible/roles/slice_browser` (`driver.mjs`) + `pc-agentd` (`src/browser.ts`) | the tenant's own browser inside the dev zone: a pinned Helium driven over a **CDP pipe** (no port anywhere), one tab, a `MemoryHigh`/`MemoryMax` bound, no `evaluate` verb |
 
-## What "shared core" means here, and what it does not
+## What is shared, and in which form
 
-This repository holds **no runtime code**. It holds the four things the two
-implementations must agree on, in the only form both can consume, plus the cases
-that prove they do:
+The engine is here, and so are the four things both sides must agree on. The forms
+differ on purpose — code where one binary is the point, data where two sides read the
+same bytes:
 
 | shared as | file | why this form |
 | --- | --- | --- |
+| **code** (the engine) | `src/*.ts` → `dist/driver.mjs` | one implementation, one file, node builtins only. `tools/bundle.mjs` strips the types with node's own stripper, so publishing needs no dependency tree either. |
 | **data** (a pin) | `pin/helium.json` | one Helium version and per-arch sha256. The drift it kills is already in the tree: `agent-browser.sh` defaults `HELIUM_VERSION=0.22.7.1` while the slice pins `0.23.1.1`, and `console_login.py`'s measured mechanics say "Live-verified, Helium 0.23.1.1 / Chrome 159" — three answers in two repos. |
 | **data** (a schema) | `schema/ops.json` | the slice's JSON-lines vocabulary, producer `driver.mjs`, consumer `pc-agentd`. A schema is data; both sides already speak it. |
-| **spec + conformance** | `spec/contexts.md`, `spec/webauthn.md`, `spec/launch.md`, `conformance/cases.json` | the parts that are an *algorithm* rather than a format: LRU disposal, the ledger row, the WebAuthn option map and credential encoding, the launch flags and what each one costs. Both sides implement it in their own language and both run the same cases. |
-| **a runner contract** (not a runner) | `conformance/README.md` | each side ships `conformance/runner.{mjs,py}` that maps each case `kind` to its own implementation. This repo ships the reference runner (`conformance/run.mjs`) as the executable form of the spec — not as something either side imports. |
+| **spec** | `spec/contexts.md`, `spec/webauthn.md`, `spec/launch.md` | the parts that are an *algorithm* rather than a format, written down where the code is: LRU disposal, the ledger row, the WebAuthn option map and credential encoding, the launch flags and what each one costs. A fix to any of them lands in `src/` once and reaches every consumer with the next release. |
+| **the cases** | `conformance/cases.json` + `conformance/run.mjs` | the executable form of the spec, and the one thing that grades a build before it ships: `--subject "<cmd>"` grades ANY implementation over the subject protocol, and pc-tenant's own runner holds its vendored copy to the same rows. |
 
 Evidence for "spec, not one implementation", from the two trees:
 
@@ -50,28 +51,46 @@ Evidence for "spec, not one implementation", from the two trees:
 * What genuinely overlaps is small and *is* worth one home: the pin, the ops
   vocabulary, the jar semantics, the WebAuthn mechanics.
 
-A merge into one implementation would force one language on a tree that is
-deliberately split, to serve an audience of two, and would put the operator's
-provider logins on the tenant's disk. So: **contract + conformance**, and each
-side pins *this repo* by version and sha256 (see "Pinning" below).
+That last bullet is the line that survives the ruling unchanged, and it is why the
+artifact is a **driver**, not "the laptop's browser": what ships is the engine, the pin,
+the wire, the jar semantics and the passkey mechanics. The provider logins, the
+Bitwarden write-back and the unlock/approve ceremonies stay in pc-host, in Python, and
+reach the engine as a subprocess. A consumer pins *this repo* by tag, commit and sha256
+(see "Releases" below).
 
-## Pinning
+## Releases: what is published, and what a consumer pins
 
-A consumer vendors two things, byte for byte, and runs the cases:
+`tools/release.sh` builds the artifact and the sums for it; a tag points at the result.
 
 ```
-pin/helium.json          -> <consumer>/…/pc-agent-browser/helium.json
-schema/ops.json          -> <consumer>/…/pc-agent-browser/ops.json
-conformance/cases.json   -> <consumer>/…/pc-agent-browser/cases.json
-VENDORED                 -> sha256 of each file above + the commit this repo was at
+dist/driver.mjs          the engine, one file, plain ESM, node builtins only
+conformance/cases.json   the cases    \  unchanged by a release: a consumer's
+schema/ops.json          the wire     /  existing VENDORED lines stay valid
+pin/helium.json          the pin
+SHA256SUMS               the sha256 of the four above (path + digest, in that order)
 ```
 
-`VENDORED` is the whole discipline: a consumer's test recomputes the sha256 of
-each vendored file and compares it with the `VENDORED` line, so an edit to a
-vendored copy without a re-vendor is a red, and a bump is one commit in one
-place. Vendoring beats a fetch at build time for the same reason the slice's
-Helium is pinned by sha256: a network read at converge time is a decision nobody
-recorded.
+A consumer vendors the bytes — no fetch at converge time, for the reason the slice's
+Helium is pinned by sha256: a network read during a converge is a decision nobody
+recorded — and pins them the way pc-tenant pins every archive it carries:
+
+```
+tag          v0.1.0
+commit       the tag's own commit on dev
+driver.mjs   sha256 of dist/driver.mjs   (pc-tenant ships it as the role's files/pc-browser/driver.mjs)
+```
+
+**It is not signed, and that is a decision with a reason.** The platform's signer is
+pc-mint, and what pc-mint's `sign` verb signs is a pc-tenant release *manifest*: the object
+every slice's reader verifies against `image/trust/release.pub.pem` and an initrd gate,
+reachable only from the cut host with a caller certificate pinned inside the guest. A
+browser archive is not that object, and a second key story invented here would be a
+worse answer than the pin above. When pc-mint grows an archive verb, `tools/release.sh` is
+the one place that changes.
+
+The discipline is the consumer's own check: pc-tenant recomputes the digest of the file
+it ships and carries it in its invariant test, so a copy edited without a re-vendor is a
+red on the side that drifted.
 
 ## Conformance: what both sides run
 
@@ -101,10 +120,17 @@ src/webauthn.ts      the option map and the credential payload — the ceremony'
 src/conformance.ts   this build AS a subject, answering from the modules above
 ```
 
-Node runs the `.ts` sources directly (`engines`: `>=22.18`): type stripping, no build
-step, no dependency tree — the same shape the slice runs in the dev zone. Step 4 turns
-this into a single bundled `driver.mjs` for consumers to install; until then the
-sources ARE the artifact.
+src/share.ts         the one folder a browser user and an agent share: plain file names,
+                     no symlink followed, O_NOFOLLOW at the open (the profile is next
+                     door, and this user's files ARE the sign-ins)
+
+Node runs the `.ts` sources directly (`engines`: `>=22.18`): type stripping, no build step,
+no dependency tree — the same shape the slice runs in the dev zone. The artifact is
+the bundle: `tools/bundle.mjs` concatenates the modules in dependency order, strips the
+types with node's own `stripTypeScriptTypes`, and writes `dist/driver.mjs` — one plain-ESM
+file, node builtins only, no bundler dependency either. The bundle keeps the driver's
+argv: `node driver.mjs` is the driver, `node driver.mjs subject` answers the cases, so a role
+that has always run a driver keeps running it unchanged.
 
 ## What is in here because it was measured, not assumed
 
@@ -120,21 +146,27 @@ sources ARE the artifact.
 ## Working on this repo
 
 ```sh
-tools/check.sh          # the reference runner (both arms), the mutant proof, and the
+`tools/check.sh`          # the reference runner (both arms), the mutant proof, and the
                         # pin/schema cross-checks -- all offline
 
-node conformance/run.mjs --subject "<command>"   # grade ANY implementation over the
+`node conformance/run.mjs --subject "<command>"`   # grade ANY implementation over the
                                                  # subject protocol (conformance/README.md)
 
-node bin/pc-browser.mjs subject < requests.jsonl  # this build, as a subject (what check.sh
+`node bin/pc-browser.mjs subject < requests.jsonl`  # this build, as a subject (what check.sh
                                                  # proves before anything ships)
 
-node tools/wire-parity.mjs "<old>" "<new>"       # two builds, one wire: the same lines,
+`node tools/wire-parity.mjs "<old>" "<new>"`       # two builds, one wire: the same lines,
                                                  # the same replies (the migration proof)
+
+`tools/release.sh`        # what a tag points at: the bundle, the grade of the bundle
+                        # itself, SHA256SUMS. Deterministic: same tree, same bytes.
 ```
 
 Work lands on `dev`; `main` is the stable snapshot, as in `pc-tenant` and
-`pc-host`. Neither consumer imports this repo at run time.
+`pc-host`. Neither consumer imports this repo at run time: pc-tenant vendors
+`dist/driver.mjs` as its own `driver.mjs`, and the laptop reaches the same engine as a
+subprocess over the ops wire when it adopts it (pc-host #4560's neighbourhood, steps
+7 and 8 of issue #7).
 
 Written 2026-12-21 by the lane that merged the two browsers' contract
 (`pc-tenant` day/agent-browser-share). Design note:

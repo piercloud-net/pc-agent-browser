@@ -26,3 +26,28 @@ export function checkUrl(raw) {
   if (url.protocol === "about:" && url.href !== "about:blank") return { why: "about", error: "only about:blank is allowed" };
   return { url: url.href };
 }
+
+// Where a page may END UP, which is wider than what an address bar may open: a
+// failed load is chrome-error:, and a page may hand itself a blob: or data:
+// document (neither reads a file). file: is not here, nor is anything that can
+// show one (view-source:, chrome:, devtools:).
+const PAGE_SCHEMES = new Set(["http:", "https:", "about:", "blob:", "data:", "chrome-error:"]);
+
+/** May the tab stay on this URL? A redirect, a link, window.open and history
+ * reach a page without going through OPS.navigate, so the navigation events ask
+ * here. Chromium refuses file: from a web page by itself; this is the driver's own
+ * answer if that ever fails, because this user's files ARE the sign-ins. A child
+ * frame is held only to file: and view-source: (the PDF viewer is an extension
+ * frame of the browser's own). */
+export function frameUrlAllowed(raw, { child = false }: { child?: boolean } = {}) {
+  const text = String(raw ?? "");
+  if (text === "") return true;
+  let protocol;
+  try {
+    protocol = new URL(text).protocol;
+  } catch {
+    return false;
+  }
+  if (child) return protocol !== "file:" && protocol !== "view-source:";
+  return PAGE_SCHEMES.has(protocol);
+}

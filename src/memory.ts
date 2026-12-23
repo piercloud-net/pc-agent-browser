@@ -49,3 +49,23 @@ export function memoryCurrent() {
     return null;
   }
 }
+
+/** The cgroup reading, for the log line of an op that was slow.
+ *
+ * WHY IT IS HERE (lane agent-browser-pier, 2026-12-22). pier's guest console carried
+ * NO memory line at all -- no MemAvailable, no OOM, no memory.high -- so the only
+ * place its browser's memory could have been read was this process's own stdout, and
+ * on a 45 s silence it printed nothing. Now the slow op says what the scope was
+ * charged with, which is also what the pid that froze was inside. */
+export function memoryNote() {
+  const memory = memoryCurrent();
+  if (!memory) return "";
+  const mib = (value) => (value === null || value === undefined || value === "max" ? String(value ?? "?") : `${Math.round(Number(value) / 1048576)} MiB`);
+  const events = String(memory.events ?? "")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "" && !/ 0$/.test(line))
+    .join(" ");
+  const pressure = String(memory.pressure ?? "").split("\n")[0];
+  return ` (cgroup ${mib(memory.current)} of ${mib(memory.high)} high / ${mib(memory.max)} max${events === "" ? "" : `; events ${events}`}${pressure === "" ? "" : `; ${pressure}`})`;
+}
