@@ -86,6 +86,36 @@ missing = sorted(kind for kind in kinds if kind not in documented)
 if missing:
     fail("conformance/README.md does not document kind(s): %s" % ", ".join(missing))
 
+# 2c. THE SCREEN'S PIN (2026-12-23). The engine's default shape runs the browser headed on an
+# X server the consumer's tree carries (spec/launch.md), and a dependency nobody pinned is the
+# thing this repo exists not to have: the same shape as the Helium pin, for the same reason.
+screen = json.load(open("pin/xvfb.json", encoding="utf-8"))
+if screen.get("schema") != "pc-agent-browser/screen/1":
+    fail("pin/xvfb.json: schema is %r" % screen.get("schema"))
+sversion = screen.get("version") or ""
+if not re.fullmatch(r"(\d+:)?\d+\.\d+\.\d+-[0-9A-Za-z.+~-]+", sversion):
+    fail("pin/xvfb.json: version %r is not a Debian version" % sversion)
+spool = screen.get("pool") or ""
+if not re.fullmatch(r"pool/[a-z]+/[a-z0-9]/[a-z0-9][a-z0-9+.-]*", spool):
+    fail("pin/xvfb.json: pool %r is not a pool path" % spool)
+sassets = screen.get("assets") or {}
+if sorted(sassets) != ["amd64", "arm64"]:
+    fail("pin/xvfb.json: assets must name exactly amd64 and arm64 (got %r)" % sorted(sassets))
+sdigests = set()
+arch_of = {"amd64": "_amd64.deb", "arm64": "_arm64.deb"}
+for arch, asset in sassets.items():
+    deb = asset.get("deb") or ""
+    if not deb.startswith("xvfb_") or not deb.endswith(arch_of[arch]):
+        fail("pin/xvfb.json: %s deb %r is not xvfb's for %s" % (arch, deb, arch))
+    if sversion.split(":", 1)[-1] not in deb:
+        fail("pin/xvfb.json: %s deb %r does not carry version %s" % (arch, deb, sversion))
+    sha = asset.get("sha256") or ""
+    if not re.fullmatch(r"[0-9a-f]{64}", sha):
+        fail("pin/xvfb.json: %s sha256 %r is not 64 lowercase hex" % (arch, sha))
+    sdigests.add(sha)
+if len(sdigests) != 2:
+    fail("pin/xvfb.json: the two architectures share a digest, so one of them is a copy-paste")
+
 print("ok: pin %s (amd64+arm64), %d ops, %d cases, kinds %s" % (version, len(schema.get("ops") or {}), len(cases.get("cases") or []), ",".join(sorted(kinds))))
 PY
 
@@ -109,7 +139,7 @@ done
 
 # 4. The specs are referenced from the README, so a file that stops being read is
 #    visible in the diff that orphans it.
-for spec in spec/contexts.md spec/webauthn.md spec/launch.md pin/helium.json schema/ops.json conformance/cases.json; do
+for spec in spec/contexts.md spec/webauthn.md spec/launch.md pin/helium.json pin/xvfb.json schema/ops.json conformance/cases.json; do
   grep -q -- "$(basename -- "$spec")" README.md || fail "README.md does not name $spec"
 done
 

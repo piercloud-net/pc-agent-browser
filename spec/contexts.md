@@ -147,7 +147,7 @@ on the session bus, and that unit carries `MemoryHigh=infinity`,
 `MemoryMax=infinity`, `TasksMax=19218`. MEASURED 2026-12-21 on a laptop:
 
 ```
-systemd-run --user --scope -p MemoryMax=700M … helium --headless=new …
+systemd-run --user --scope -p MemoryMax=700M … helium … (headed, on the driver's own X screen: spec/launch.md)
   → /proc/<helium>/cgroup = …/app-org.chromium.Chromium-<pid>.scope
   → systemctl --user show app-org.chromium.Chromium-<pid>.scope -p MemoryMax
       MemoryMax=infinity

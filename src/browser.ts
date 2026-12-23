@@ -25,16 +25,17 @@
 // (/opt/bb-sdk/bin/node). Every line on stdout is one JSON object.
 
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
+import { randomBytes } from "node:crypto";
 import { pathToFileURL } from "node:url";
 
 // Everything the engine needs from the shared primitives (src/config.ts, log.ts, url.ts,
 // jars.ts, memory.ts). The engine itself is the next thing to split -- launch, cdp, the
 // Browser class -- and it stays in one file until the laptop needs those halves (issue #7,
 // step 8).
-import { HELIUM, PROFILE, WIDTH, HEIGHT, NAV_TIMEOUT_MS, OP_DEADLINE_MS, LAUNCH_TIMEOUT_MS, HARD_STOP_GRACE_MS, SLOW_OP_MS, TEXT_MAX, REFS_MAX, profileRefusal } from "./config.ts";
+import { HELIUM, PROFILE, WIDTH, HEIGHT, SCREEN_WIDTH, SCREEN_HEIGHT, XVFB, XKB_DIR, DISPLAY_MODE, NAV_TIMEOUT_MS, OP_DEADLINE_MS, LAUNCH_TIMEOUT_MS, HARD_STOP_GRACE_MS, SLOW_OP_MS, TEXT_MAX, REFS_MAX, profileRefusal } from "./config.ts";
 import { out, log } from "./log.ts";
 import { checkUrl, frameUrlAllowed } from "./url.ts";
 import { MAX_CONTEXTS, CONTEXT_HEADROOM_MIB, nowSeconds, normaliseRow, selectDisposals, readLedger, writeLedger } from "./jars.ts";
@@ -66,6 +67,232 @@ function exitReason(stderr, exit) {
   if (exit?.error) return `Helium could not start: ${exit.error.message}${tail ? `: ${tail}` : ""}`;
   const status = exit?.code !== undefined && exit?.code !== null ? exit.code : exit?.signal;
   return `Helium exited (${status ?? "unknown"})${tail ? `: ${tail}` : ""}`;
+}
+
+/** An X authority file with one MIT-MAGIC-COOKIE-1 entry and a fresh cookie.
+ *
+ * WHY THE SCREEN NEEDS ONE (2026-12-23): the browser's tree, its profile and its CDP pipe
+ * are private to uid 3000 on purpose (pc-tenant's browser-own-user decision, #4497: the
+ * agent's shell must not read the browser's sign-ins). A display server reachable by every
+ * uid in the zone would put that back: any X client that can connect can read the screen's
+ * pixels (XGetImage) and drive its input (XTEST), which is the browser's session. So the
+ * server is started with an authority file only this process and Helium can read, and a
+ * peer without the cookie is refused at the socket.
+ *
+ * The record is Xau's own wire shape: family, address, number, name, data, each length
+ * prefixed by two bytes. FamilyWild (65535) and an empty address/number match any host and
+ * any display, which is what a private, unix-socket-only server needs. */
+function writeXauthority(file) {
+  // WRITTEN ONCE PER PROCESS, and never through a name somebody else made: the directory is
+  // the browser's own 0700 home, but a driver that trusted an existing path would read a
+  // cookie another process planted. So a fresh name, and any file already at it goes.
+  rmSync(file, { force: true });
+  const u16 = (value) => {
+    const buf = Buffer.alloc(2);
+    buf.writeUInt16BE(value, 0);
+    return buf;
+  };
+  const field = (text) => {
+    const buf = Buffer.from(String(text), "utf8");
+    return Buffer.concat([u16(buf.length), buf]);
+  };
+  const cookie = randomBytes(16);
+  const record = Buffer.concat([u16(65535), field(""), field(""), field("MIT-MAGIC-COOKIE-1"), field(cookie)]);
+  writeFileSync(file, record, { mode: 0o600 });
+}
+
+/** THE SCREEN THE BROWSER HAS TO ITSELF (src/config.ts, DISPLAY_MODE "screen").
+ *
+ * A headed browser needs a display; a piercloud slice has no desktop, so the display is
+ * this process's own child: an X server of a stated size, with a pointer, that Helium's
+ * window sits on. The laptop runs the same shape (issue #7 steps 7-8), so both faces of the
+ * package launch one way and a page answers the same about the machine on either.
+ *
+ * MEASURED 2026-12-23 in a 3 GiB / 2 vCPU unprivileged container with this tree, this
+ * binary and this engine (the sandbox the launch shape was chosen in):
+ *
+ *   shape                     display PSS   browser PSS   HeadlessChrome   pointer/hover
+ *   --headless=new (before)         0 MiB       447 MiB   yes              false / false
+ *   Xvfb                 (this)   46-49 MiB    454-474 MiB   no             true  / true
+ *   sway WLR_BACKENDS=headless     21 MiB       514 MiB   no               false / false
+ *   weston headless-backend        16 MiB       496 MiB   no               false / false
+ *
+ * and the two compositors also lost the page's focus (hasFocus false) and, on sway, put a
+ * 1616x893 window on a 1600x900 output — the "window bigger than the screen" flaw v0.1.2
+ * took off the laptop. The X server is the cheapest shape that is also TRUE about input and
+ * focus: its core pointer is a device the page can really see (media queries answer it, X
+ * has one whether or not a hand is on it) and the only window is the one on screen. The
+ * compositors need a device to be created for them, which an unprivileged zone cannot do
+ * (/dev/uinput is not there: pc-tenant's dev-zone restrictions).
+ *
+ * -displayfd is how the server says which display number it took, so there is no race and
+ * no state: the number arrives on a pipe when the screen is ready. -terminate makes the
+ * screen die with the browser (its last client), so a driver killed while the browser lives
+ * leaves nothing holding memory in the scope. -nolisten tcp keeps it off every socket but
+ * the unix one. */
+class Screen {
+  constructor() {
+    this.child = null;
+    this.display = "";
+    this.authority = "";
+    this.stderr = "";
+  }
+
+  /** Start the screen (idempotent), and hand back \":<n>\" when it answers. */
+  async start(deadline = Date.now() + LAUNCH_TIMEOUT_MS) {
+    if (DISPLAY_MODE !== "screen") return "";
+    // REUSE NOTHING, AND LET THE OLD SERVER BE GONE FIRST (2026-12-23). This screen dies with
+    // its LAST CLIENT (-terminate), so a server still running when a new launch begins is the
+    // ORDINARY state after a browser death: alive for a moment, doomed. Handing Helium that
+    // :N would hand it a display that stops listening moments later — the relaunch that "keeps
+    // its sign-ins" would fail with nothing to see — and starting a second server beside a
+    // dying one makes two processes race for the same /tmp/.X<n>-lock. So the previous child
+    // is stopped and WAITED FOR (bounded), and then a number is asked for.
+    if (this.child) await this.stopAndWait();
+    if (!existsSync(XVFB)) {
+      throw new Error(
+        `no X server at ${XVFB}: this launch shape runs the browser headed on a screen of its own, and the slice carries the server in the browser's tree (slice_browser's archive). PC_BROWSER_XVFB names it, and PC_BROWSER_DISPLAY=existing runs on the display this process was given instead.`,
+      );
+    }
+    const where = dirname(PROFILE);
+    mkdirSync(where, { recursive: true, mode: 0o700 });
+    // One authority file per driver process: the mode is applied at creation, and a name that
+    // included anything shared would be a name a second browser under the same HOME rewrites.
+    this.authority = `${where}/xauthority-${process.pid}`;
+    writeXauthority(this.authority);
+    // THE SCREEN'S OWN TREE (measured 2026-12-23 in a noble container that had only the
+    // browser's tree): an X server needs a keymap, and it compiles it with xkbcomp out of the
+    // xkb data beside it. The slice's base image carries neither at the system paths — the
+    // browser's tree does — so both are derived from the binary's own path, which is the same
+    // <prefix>/usr/bin layout for a tree at /opt/pc-browser/lib and for a system /usr/bin.
+    // Without this the server answers "Failed to activate virtual core keyboard" and exits.
+    const prefix = dirname(dirname(XVFB));
+    const xkbdir = XKB_DIR || `${prefix}/share/X11/xkb`;
+    const screenEnv = { ...process.env };
+    if (existsSync(`${prefix}/bin/xkbcomp`)) screenEnv.PATH = `${prefix}/bin:${screenEnv.PATH || "/usr/bin:/bin"}`;
+    const args = [
+      "-auth", this.authority,
+      "-displayfd", "3",
+      "-screen", "0", `${SCREEN_WIDTH}x${SCREEN_HEIGHT}x24`,
+      "-nolisten", "tcp",
+      "-terminate",
+    ];
+    if (existsSync(xkbdir)) args.push("-xkbdir", xkbdir);
+    const child = spawn(XVFB, args, { stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"], env: screenEnv });
+    this.child = child;
+    this.stderr = "";
+    // THE SCREEN DIES WITH ITS LAST CLIENT (-terminate), i.e. with Helium. So its exit is a
+    // NORMAL event in this driver's life, not only a launch failure: the next start() must
+    // start a new server instead of handing Helium a display number nothing is listening on.
+    // (Measured 2026-12-23: the engine's own restart path is exactly this — "keeps its
+    // sign-ins across a browser death" is a relaunch, and a stale :N makes every relaunch fail.)
+    child.once("exit", (code, signal) => {
+      if (this.child !== child) return;
+      log(`the screen exited (${code ?? signal ?? "unknown"})${this.stderr ? ": " + stderrSnippet(this.stderr) : ""}`);
+      this.child = null;
+      this.display = "";
+      rmSync(this.authority, { force: true });
+      this.authority = "";
+    });
+    child.stderr.on("data", (chunk) => {
+      this.stderr = (this.stderr + chunk.toString("utf8")).slice(-2000);
+      if (process.env.PC_BROWSER_DEBUG === "1") process.stderr.write(chunk);
+    });
+    child.stdio[3].on("error", () => undefined);
+    const exited = new Promise((resolveExit) => {
+      child.once("error", (error) => resolveExit({ error }));
+      child.once("exit", (code, signal) => resolveExit({ code, signal }));
+    });
+    const ready = new Promise((resolveReady, rejectReady) => {
+      let seen = "";
+      child.stdio[3].on("data", (chunk) => {
+        seen += chunk.toString("utf8");
+        const line = seen.split("\n")[0];
+        if (!seen.includes("\n")) return;
+        if (/^\d+$/.test(line.trim())) resolveReady(`:${line.trim()}`);
+        else rejectReady(new Error(`the X server named neither a display nor a reason: ${line.slice(0, 200)}`));
+      });
+      exited.then((exit) => {
+        if (exit.error) rejectReady(new Error(`the X server could not start: ${exit.error.message}`));
+        else rejectReady(new Error(`the X server exited (${exit.code ?? exit.signal}) before it answered${this.stderr ? `: ${stderrSnippet(this.stderr)}` : ""}`));
+      });
+    });
+    const timer = new Promise((_, rejectTimeout) => {
+      setTimeout(() => rejectTimeout(new Error(`the X server did not answer within ${Math.round((deadline - Date.now()) / 1000)} s${this.stderr ? `: ${stderrSnippet(this.stderr)}` : ""}`)), Math.max(1, deadline - Date.now()));
+    });
+    try {
+      this.display = await Promise.race([ready, timer]);
+      return this.display;
+    } catch (error) {
+      this.stop();
+      throw error;
+    }
+  }
+
+  /** stop(), but the caller waits: SIGTERM, a SIGKILL after a grace, and never longer than
+   * `ms`. start() uses it so the next server is not racing a dying one for a display number;
+   * stop() stays synchronous for the exit paths, where nothing follows. */
+  async stopAndWait(ms = 3000) {
+    const child = this.child;
+    if (!child) return;
+    if (child.exitCode === null && child.signalCode === null) {
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // already gone
+      }
+      const gone = await new Promise((resolve) => {
+        const timer = setTimeout(() => resolve(false), Math.max(1, ms - 1500));
+        child.once("exit", () => {
+          clearTimeout(timer);
+          resolve(true);
+        });
+      });
+      if (!gone) {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // already gone
+        }
+        await new Promise((resolve) => {
+          const timer = setTimeout(resolve, 1500);
+          child.once("exit", () => {
+            clearTimeout(timer);
+            resolve();
+          });
+        });
+      }
+    }
+    // The exit handler normally cleared these; a second call (or one landing mid-exit) is
+    // where the rest of the state is let go.
+    if (this.child === child) {
+      this.child = null;
+      this.display = "";
+    }
+    if (this.authority) rmSync(this.authority, { force: true });
+    this.authority = "";
+  }
+
+  stop() {
+    const child = this.child;
+    this.child = null;
+    this.display = "";
+    if (this.authority) rmSync(this.authority, { force: true });
+    this.authority = "";
+    if (!child) return;
+    try {
+      child.kill("SIGTERM");
+    } catch {
+      // already gone
+    }
+    setTimeout(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // already gone
+      }
+    }, 2000).unref?.();
+  }
 }
 
 class Cdp {
@@ -233,6 +460,13 @@ class Browser {
     this.loadWaiters = [];
     this.dialog = null;
     this.starting = null;
+    // THE BROWSER'S OWN SCREEN (src/config.ts DISPLAY_MODE): the X server this driver
+    // starts, when the shape is "screen". null means the browser is on the display it was
+    // given, or headless.
+    this.screen = new Screen();
+    // What a page would see: "the browser has a display" is a fact the ops report and the
+    // activation below depends on.
+    this.shown = false;
     // The browser contexts whose jar page is being created right now (issue #16): a
     // targetCreated for one of these is the jar's own page arriving before its reply.
     this.jarPagesOpening = new Set<string>();
@@ -278,18 +512,33 @@ class Browser {
     const refused = profileRefusal(PROFILE);
     if (refused) throw new Error(refused);
     mkdirSync(PROFILE, { recursive: true, mode: 0o700 });
-    const args = [
-      "--headless=new",
-      "--remote-debugging-pipe",
-      `--user-data-dir=${PROFILE}`,
-      `--window-size=${WIDTH},${HEIGHT}`,
+    if (!["screen", "existing", "headless"].includes(DISPLAY_MODE)) {
+      throw new Error(`PC_BROWSER_DISPLAY=${DISPLAY_MODE} is not one of screen, existing or headless (src/config.ts)`);
+    }
+    // THE SCREEN FIRST, THEN THE BROWSER ON IT (src/config.ts DISPLAY_MODE). The screen is
+    // this process's child, so its lifetime is the browser's: -terminate ends it when Helium
+    // does, and close() ends it either way.
+    const own = await this.screen.start(Math.min(deadline, Date.now() + LAUNCH_TIMEOUT_MS));
+    const shown = own !== "" || DISPLAY_MODE === "existing";
+    if (DISPLAY_MODE === "existing" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
+      throw new Error("PC_BROWSER_DISPLAY=existing, and this process has neither DISPLAY nor WAYLAND_DISPLAY: there is no seat to run the browser on");
+    }
+    const env = own === "" ? process.env : { ...process.env, DISPLAY: own, XAUTHORITY: this.screen.authority };
+    const args = [];
+    if (!shown) {
+      args.push("--headless=new");
       // THE SCREEN IS AT LEAST THE WINDOW (measured 2026-12-23). Left to itself, --headless=new
       // states an 800x600 screen, so with --window-size=1280,800 a page read innerWidth 1272
       // against screen.width 800 — a value no real machine reports. A headless browser's screen
-      // IS virtual, so it is
-      // stated here rather than left at a default: 320 and 100 px of desktop around a window that
-      // is not maximized, which is what the laptop's 1920x1080 output reports too.
-      `--screen-info={${WIDTH + 320}x${HEIGHT + 100}}`,
+      // IS virtual, so it is stated here rather than left at a default: the SAME screen this
+      // engine really gives the browser in the screen shape above, so the rollback shape and the
+      // shipped shape agree about the machine they are on.
+      args.push(`--screen-info={${SCREEN_WIDTH}x${SCREEN_HEIGHT}}`);
+    }
+    args.push(
+      "--remote-debugging-pipe",
+      `--user-data-dir=${PROFILE}`,
+      `--window-size=${WIDTH},${HEIGHT}`,
       "--force-device-scale-factor=1",
       "--renderer-process-limit=2",
       "--disable-extensions",
@@ -297,18 +546,13 @@ class Browser {
       // page is a renderer of ~110 MB that a capped browser cannot afford
       // (browser-unify measured eleven of them wedging the laptop's browser).
       "--disable-component-extensions-with-background-pages",
-      // --disable-gpu stays: a slice's zone has no GPU, so this only says what is true. It is NOT
-      // what removed WebGL — measured 2026-12-23, --headless=new reports no WebGL context at all
-      // with or without it (0 extensions, getContext('webgl') null), and that absence is the signal
-      // the laptop's 2026-12-10 ADR moved it off. --enable-unsafe-swiftshader is what gives it back:
-      // with it the same argv answers WebGL 1 and 2 through ANGLE/SwiftShader, 35 extensions,
-      // maxTexture 8192 — the real software renderer, reporting itself by name, which is what a
-      // machine with no usable GPU is. That last half is a DECLARATION this argv makes
-      // (--disable-gpu above), not a measurement of a slice: no slice was measured. If a zone
-      // ever has a usable GPU, drop --disable-gpu AND this flag together, or the browser would
-      // report a software renderer for hardware it has. The pin's Chromium 159 accepts this
-      // spelling (measured: the flag is in the build and the argv answers WebGL 1 and 2).
-      "--disable-gpu",
+      // --enable-unsafe-swiftshader is an ALLOWANCE, not a claim: it lets the browser use the
+      // software renderer the pin ships (SwiftShader) where there is no GPU to use. Measured
+      // 2026-12-23: with it both shapes answer WebGL 1 and 2 through ANGLE/SwiftShader, 35
+      // extensions, maxTexture 8192 — the real software renderer, reporting itself by name, which
+      // is what a machine with no usable GPU is. Without it, --headless=new answers no WebGL at
+      // all (0 extensions, getContext('webgl') null); a headed browser on the private X server
+      // answers WebGL either way, and this flag costs nothing where a GPU exists.
       "--enable-unsafe-swiftshader",
       "--disable-dev-shm-usage",
       "--disable-background-networking",
@@ -319,10 +563,20 @@ class Browser {
       "--mute-audio",
       "--password-store=basic",
       "--lang=en-US",
-    ];
+    );
+    // --disable-gpu ONLY WHERE THERE IS NO GPU TO USE (2026-12-23). On the browser's own X
+    // server there is none (a slice's zone has none, and that screen is software), and the
+    // headless rollback shape keeps the argv it shipped with. On a seat this driver was HANDED
+    // ("existing") the line is not said at all: that machine may have a GPU, and a flag that made
+    // its WebGL report SwiftShader would be a false description of hardware it has.
+    if (own !== "" || !shown) args.push("--disable-gpu");
     if (!sandbox) args.push("--no-sandbox");
     args.push("about:blank");
-    const child = spawn(HELIUM, args, { stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"] });
+    const child = spawn(HELIUM, args, { stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"], env });
+    // The browser is on a display and the display is this process's: say which, once, before
+    // anything else in the launch can fail, so a log names the shape it was trying.
+    this.shown = shown;
+    if (shown) log(`the browser's screen: ${own || process.env.DISPLAY || process.env.WAYLAND_DISPLAY} ${own ? `${SCREEN_WIDTH}x${SCREEN_HEIGHT} (this driver's own X server)` : "(the display this driver was given)"}`);
     let stderr = "";
     child.stderr.on("data", (chunk) => {
       stderr = (stderr + chunk.toString("utf8")).slice(-4000);
@@ -394,8 +648,16 @@ class Browser {
       await this.page("Page.enable", {}, left());
       await this.page("Runtime.enable", {}, left());
       await this.page("Page.addScriptToEvaluateOnNewDocument", { source: ONE_TAB_JS }, left());
-      await this.page("Emulation.setDeviceMetricsOverride", { width: WIDTH, height: HEIGHT, deviceScaleFactor: 1, mobile: false }, left());
-      await this.page("Emulation.setFocusEmulationEnabled", { enabled: true }, left()).catch(() => undefined);
+      if (!shown) {
+        // THE HEADLESS SHAPE STATES ITS VIEWPORT, the headed one HAS it (2026-12-23). An override
+        // in a browser with a window makes innerWidth/outerWidth disagree with a real window's
+        // chrome — a page can see outerHeight == innerHeight, which no browser with a toolbar
+        // reports. So the emulation stays with the shape that has no window, and nowhere else.
+        await this.page("Emulation.setDeviceMetricsOverride", { width: WIDTH, height: HEIGHT, deviceScaleFactor: 1, mobile: false }, left());
+        await this.page("Emulation.setFocusEmulationEnabled", { enabled: true }, left()).catch(() => undefined);
+      }
+      // THE PAGE THE AGENT (AND THE PERSON) IS LOOKING AT IS THE ONE ON SCREEN.
+      await this.showOnScreen(page.targetId);
       // NOT startScreencast() here: its two CDP calls are bounded by the request's
       // budget too, and a slow screenshot must not fail the launch (it used to kill
       // the browser and retry it with --no-sandbox). OPS.screencast starts it.
@@ -409,6 +671,12 @@ class Browser {
       } catch {
         // already gone
       }
+      // AND THE SCREEN LEAVES NOTHING BEHIND EITHER (2026-12-23). -terminate ends the server
+      // when its last client DISCONNECTS; a launch that failed before Helium ever connected
+      // leaves a server with no client to disconnect, so it would sit there for the life of
+      // the machine. The fallback re-launch below starts a screen of its own, so nothing is
+      // lost by ending this one here — and it is waited for, so the next start cannot race it.
+      await this.screen.stopAndWait();
       if (this.child === child) {
         this.child = null;
         this.cdp = null;
@@ -433,7 +701,29 @@ class Browser {
     this.targetId = page.targetId;
     this.url = page.url;
     this.title = page.title;
+    // ASKED, NOT AWAITED, HERE: usePage is synchronous and every caller of it is not a page
+    // op. An op goes through activate() below, which waits for the activation, so the spec's
+    // ordering ("before the op runs") is the code's.
+    this.showOnScreen(page.targetId);
     return page;
+  }
+
+  /** THE PAGE THE AGENT IS DRIVING IS THE ONE ON SCREEN (2026-12-23).
+   *
+   * A tab in the background reports document.visibilityState "hidden" and document.hasFocus()
+   * false: the page a site sees is a page nobody is looking at, and it is also the everyday
+   * failure — the person in the panel watching a page the agent is not driving, or the agent
+   * clicking through a page nobody can see. One call fixes both, and it is a REAL activation:
+   * Chromium raises the target and gives its widget the focus. In a headless browser the call
+   * is a no-op, which is why the headless shape leaned on Emulation.setFocusEmulationEnabled
+   * and this arm does not: on a screen, focus is a fact, not an emulation.
+   *
+   * It is best-effort on purpose: a page that has just been created can be closed by the
+   * one-tab rule in the same breath, and an activation that fails must not fail the op that
+   * asked for it — the page's own reply says where it is. */
+  async showOnScreen(targetId) {
+    if (!this.cdp || !this.shown || !targetId) return;
+    await this.cdp.send("Target.activateTarget", { targetId }, undefined, opRemaining(2000)).catch(() => undefined);
   }
 
   /** Resolve the jar an op names (or the default one) -- and refuse a name this
@@ -442,8 +732,12 @@ class Browser {
    * for. */
   async activate(name) {
     const wanted = String(name ?? "").trim();
-    if (wanted === "" || wanted === this.active) return this.pages.get(this.active) ?? null;
-    return this.usePage(wanted);
+    const page = wanted === "" || wanted === this.active ? this.pages.get(this.active) ?? null : this.usePage(wanted);
+    // THE ACTIVATION IS WAITED FOR WHEN AN OP ASKS (2026-12-23): a page op must not run against
+    // a page the browser is still bringing to the front, or the page answers
+    // visibilityState "hidden" to a site that asks during the op.
+    if (page) await this.showOnScreen(page.targetId);
+    return page;
   }
 
   async browserContexts() {
@@ -551,8 +845,10 @@ class Browser {
     await setup("Page.enable");
     await setup("Runtime.enable");
     await setup("Page.addScriptToEvaluateOnNewDocument", { source: ONE_TAB_JS });
-    await setup("Emulation.setDeviceMetricsOverride", { width: WIDTH, height: HEIGHT, deviceScaleFactor: 1, mobile: false });
-    await setup("Emulation.setFocusEmulationEnabled", { enabled: true });
+    if (!this.shown) {
+      await setup("Emulation.setDeviceMetricsOverride", { width: WIDTH, height: HEIGHT, deviceScaleFactor: 1, mobile: false });
+      await setup("Emulation.setFocusEmulationEnabled", { enabled: true });
+    }
     this.pages.set(wanted, { name: wanted, targetId: created.targetId, sessionId, url: "about:blank", title: "" });
     this.jarPagesOpening.delete(String(browserContextId));
     const kept = readLedger().filter((entry) => entry.name !== wanted);
@@ -711,6 +1007,22 @@ class Browser {
     return dialog;
   }
 
+  /** The page's REAL viewport, from the browser: WIDTH/HEIGHT are the window this driver
+   * asks for, and the viewport inside it is smaller by the browser's own chrome. Reporting
+   * the window as the size of a screenshot was the headless shape's licence (an override made
+   * the two equal); a headed page's screenshot is of the viewport, so it says so. */
+  async viewport() {
+    const metrics = await this.page("Page.getLayoutMetrics", {}, 5000).catch(() => null);
+    const css = metrics?.cssLayoutViewport ?? metrics?.layoutViewport ?? {};
+    const width = Math.round(Number(css.clientWidth) || 0);
+    const height = Math.round(Number(css.clientHeight) || 0);
+    // NO FALLBACK TO THE WINDOW: reporting WIDTHxHEIGHT when the measurement failed would be
+    // the very lie this exists to stop (the headless shape stated the window as the image
+    // size). null says "not measured", and a reader can tell the two apart.
+    if (width <= 0 || height <= 0) return { width: null, height: null };
+    return { width, height };
+  }
+
   async startScreencast() {
     // A screencast that is ALREADY running is this call's own outcome, not its
     // failure: Chromium answers "Screencast is already active" whenever a stop was
@@ -724,8 +1036,9 @@ class Browser {
     // view at once so a viewer that just arrived is not looking at nothing.
     const shot = await this.page("Page.captureScreenshot", { format: "jpeg", quality: 60 }, 10000).catch(() => null);
     if (shot) {
+      const view = await this.viewport();
       this.seq += 1;
-      out({ event: "frame", seq: this.seq, data: shot.data, width: WIDTH, height: HEIGHT, url: this.url, title: this.title });
+      out({ event: "frame", seq: this.seq, data: shot.data, width: view.width, height: view.height, url: this.url, title: this.title });
     }
   }
 
@@ -735,11 +1048,17 @@ class Browser {
     this.cdp = null;
     this.session = null;
     this.releaseLoadWaiters();
-    if (!child) return;
+    if (!child) {
+      // Nothing of the browser is left, so nothing may be left of its screen either: a server
+      // with no client would hold memory in a scope whose whole point is the bound.
+      this.screen.stop();
+      return;
+    }
     child.kill("SIGTERM");
     const timer = setTimeout(() => child.kill("SIGKILL"), 3000);
     await new Promise((resolve) => child.once("exit", resolve));
     clearTimeout(timer);
+    this.screen.stop();
   }
 }
 
@@ -823,6 +1142,12 @@ export const OPS = {
       context: browser.active,
       screencast: browser.screencast,
       seq: browser.seq,
+      // WHAT SCREEN THIS BROWSER IS ON (2026-12-23). A headed browser's shape is a fact the
+      // panel and the operator read, not something to infer from an argv: "" is a browser with
+      // no display (the headless rollback shape), ":N" is the X server this driver started,
+      // and screen carries the size only when the screen is the driver's own.
+      display: browser.shown ? browser.screen.display || process.env.DISPLAY || process.env.WAYLAND_DISPLAY || "" : "",
+      screen: browser.screen.display ? { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } : null,
       maxContexts: MAX_CONTEXTS,
       contextHeadroomMiB: CONTEXT_HEADROOM_MIB,
       // THE BOUND THAT MAY NOT BIND (pc-agent-browser spec/contexts.md): Helium, like
@@ -952,7 +1277,8 @@ export const OPS = {
   async screenshot({ quality = 70 } = {}) {
     await browser.start();
     const shot = await browser.page("Page.captureScreenshot", { format: "jpeg", quality: Math.max(20, Math.min(90, Number(quality) || 70)) });
-    return pageState({ data: shot.data, mimeType: "image/jpeg", width: WIDTH, height: HEIGHT });
+    const view = await browser.viewport();
+    return pageState({ data: shot.data, mimeType: "image/jpeg", width: view.width, height: view.height });
   },
   async screencast({ on }) {
     browser.screencast = Boolean(on);

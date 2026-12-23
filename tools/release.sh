@@ -7,6 +7,7 @@
 #   conformance/cases.json the cases both sides run
 #   schema/ops.json        the wire
 #   pin/helium.json        the browser pin
+#   pin/xvfb.json          the screen's pin (the X server a consumer's tree carries, spec/launch.md)
 #   SHA256SUMS             the sha256 of the four above, in this order
 #
 # It is NOT signed, and that is a decision with a reason (2026-12-23): the platform's
@@ -38,7 +39,7 @@ printf '== the bundle as a subject (the cases, against the artifact itself)\n' >
 node conformance/run.mjs --subject "node dist/driver.mjs subject" >/dev/null || fail 'the artifact disagrees with the cases'
 
 printf '== SHA256SUMS\n' >&2
-sha256sum dist/driver.mjs conformance/cases.json schema/ops.json pin/helium.json > SHA256SUMS
+sha256sum dist/driver.mjs conformance/cases.json schema/ops.json pin/helium.json pin/xvfb.json > SHA256SUMS
 sha256sum -c SHA256SUMS >/dev/null || fail 'SHA256SUMS does not check out'
 
 version="$(node -p 'require("./package.json").version')"

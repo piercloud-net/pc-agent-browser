@@ -1,6 +1,7 @@
 // What the driver reads from its environment, in one place: the binary, the profile,
 // and the window it presents. A consumer that launches the browser for another process
 // (the laptop session, a lane page) overrides these, not the code.
+import { dirname } from "node:path";
 
 export const HELIUM = process.env.PC_BROWSER_BIN || "/opt/pc-browser/helium/chrome";
 export const PROFILE = process.env.PC_BROWSER_PROFILE || `${process.env.HOME || "/var/lib/pc-browser"}/.pc-browser/profile`;
@@ -53,6 +54,42 @@ export function profileRefusal(profile = PROFILE, tmpdir = process.env.TMPDIR ||
 export const SHARE = process.env.PC_BROWSER_SHARE || "/srv/pc-browser-share";
 export const WIDTH = 1280;
 export const HEIGHT = 800;
+// THE SCREEN THE BROWSER HAS TO ITSELF (2026-12-23, the headed launch shape). The window
+// is WIDTHxHEIGHT and the screen is larger, the way a window sits on a laptop's screen; a
+// screen the size of the window would be a maximized browser on a machine with no desktop,
+// which is nobody's laptop. This is the DISPLAY SERVER'S OWN declaration (src/browser.ts,
+// Screen.start): a page's screen.* answers are what the X server was told and what the
+// window really sits on, so nothing here is emulated. 1920x1080 is the laptop's own output
+// and a 3 GiB piercloud's plausible panel; the window is the same size on both.
+// A floor is applied: a screen smaller than the window is the flaw v0.1.2 fixed for the
+// headless argv (screen 800x600 under a 1280x800 window), and no override may bring it back.
+export const SCREEN_WIDTH = Math.max(WIDTH + 320, Number(process.env.PC_BROWSER_SCREEN_WIDTH) || 1920);
+export const SCREEN_HEIGHT = Math.max(HEIGHT + 100, Number(process.env.PC_BROWSER_SCREEN_HEIGHT) || 1080);
+// The X server of the browser's own tree (pc-tenant's slice_browser archive carries it, and
+// the pin's release notes say which packages; PC_BROWSER_XVFB names it).
+// Default: the tree the BROWSER was named from — <its dirname>/../lib/usr/bin/Xvfb, i.e.
+// /opt/pc-browser/lib/usr/bin/Xvfb for the slice's tree and the same layout for any other —
+// so a consumer that places the archive and its screen in one prefix states one path, not two.
+export const XVFB = process.env.PC_BROWSER_XVFB || `${dirname(dirname(HELIUM))}/lib/usr/bin/Xvfb`;
+// The keymap data the server compiles from, when it is not beside the server: default
+// <the server's prefix>/share/X11/xkb (that is <XVFB's prefix>/share/X11/xkb, i.e.
+// /opt/pc-browser/lib/usr/share/X11/xkb for the slice's tree). Named, it wins.
+export const XKB_DIR = String(process.env.PC_BROWSER_XKB_DIR || "").trim();
+// HOW THE BROWSER GETS ITS SCREEN. One launch shape, two consumers (piercloud-net/pc-agent-browser#7):
+//   screen   (default) this driver starts a private X server and runs Helium HEADED on it. No
+//                     --headless, so no HeadlessChrome; a screen of a stated size; a window on
+//                     it; and the X server's own core pointer, which is what a page's
+//                     (pointer: fine) and (hover: hover) answer — the truth about the seat,
+//                     not a media-query override. The laptop runs this too, once it adopts the
+//                     engine (steps 7-8 of #7).
+//   existing          runs headed on the DISPLAY/WAYLAND_DISPLAY it was started with: a launcher
+//                     that owns its own seat (the laptop's private sway output until it adopts
+//                     the engine) hands the browser that seat, and the driver does not start one.
+//   headless          --headless=new, the shape before 2026-12-23. ROLLBACK ONLY: it reports
+//                     HeadlessChrome in the UA and no pointer, i.e. it says "robot" out loud,
+//                     which is exactly what this change removes. Kept so a releasable artifact
+//                     can be taken back without a new release, and nothing else.
+export const DISPLAY_MODE = String(process.env.PC_BROWSER_DISPLAY || "screen").trim().toLowerCase();
 export const NAV_TIMEOUT_MS = 20000;
 // One request answers inside this: under the home front's 30 s cut and
 // pc-agentd's 45 s link bound, so the caller gets the reason, not a bare timeout.
