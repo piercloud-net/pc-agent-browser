@@ -1,0 +1,73 @@
+{
+  "schema": "pc-agent-browser/ops/1",
+  "applies_to": "the slice's driver.mjs (producer) and pc-agentd's BrowserLink (consumer)",
+  "transport": {
+    "framing": "JSON lines on the driver's stdio",
+    "request": { "id": "integer, echoed", "op": "string, one of ops", "args": "object, optional" },
+    "reply": { "id": "integer", "ok": "boolean", "result": "object when ok is true", "error": "string when ok is false" },
+    "events": [
+      { "event": "ready", "fields": ["pid"] },
+      { "event": "page", "fields": ["url", "title"] },
+      { "event": "frame", "fields": ["seq", "data", "width", "height", "url", "title"] },
+      { "event": "exit", "fields": ["code", "signal"] }
+    ],
+    "refusals": {
+      "unknown-op": "{\"ok\": false, \"error\": \"unknown op <name>\"}",
+      "not-json": "{\"ok\": false, \"error\": \"not JSON\"}",
+      "bad-args": "{\"ok\": false, \"error\": \"<what the op needs, in one sentence>\"}"
+    }
+  },
+  "contexts": {
+    "note": "every op may carry args.context (a name from the ledger). Absent means the default jar.",
+    "default": "the profile's own context: one jar, one tab, the slice's only session until a context is asked for"
+  },
+  "ops": {
+    "status": {
+      "slice": "required",
+      "args": {},
+      "result": ["running", "sandbox", "url", "title", "screencast", "seq", "memory", "display", "screen", "contexts"],
+      "note": "memory is the driver's own cgroup reading (memory.current/high/max); display is the screen the browser is on (\":N\" when this driver started its own X server, \"\" when it has no display) and screen is that server's size; contexts is the ledger's rows, least-recently-used last"
+    },
+    "start": {
+      "slice": "required",
+      "args": {},
+      "result": "the status result",
+      "note": "idempotent: the browser is started once and this answers its status"
+    },
+    "navigate": {
+      "slice": "required",
+      "args": { "url": "string, http or https (a bare host is read as https); about:blank only from about:" },
+      "result": ["url", "title", "sandbox", "dialog"],
+      "refuses": "file:, chrome:, devtools:, view-source:, javascript:, data: -- the browser is for the web, not for the zone's files or the browser's internals"
+    },
+    "back": { "slice": "required", "args": {}, "result": ["url", "title"] },
+    "snapshot": {
+      "slice": "required",
+      "args": { "context": "string, optional" },
+      "result": ["url", "title", "text", "refs", "scroll"],
+      "note": "refs are numbered data-pc-ref elements, valid until the next snapshot"
+    },
+    "click": { "slice": "required", "args": { "ref": "integer from the latest snapshot" }, "result": ["url", "title"] },
+    "type": { "slice": "required", "args": { "ref": "integer, optional", "text": "string", "submit": "boolean, optional", "clear": "boolean, optional" }, "result": ["url", "title"] },
+    "key": { "slice": "required", "args": { "key": "one of the named keys or a single character" }, "result": ["url", "title"] },
+    "scroll": { "slice": "required", "args": { "x": "integer", "y": "integer", "dx": "integer", "dy": "integer" }, "result": ["url", "title"] },
+    "mouse": { "slice": "required", "args": { "type": "click|mouseMoved|mousePressed|mouseReleased", "x": "integer", "y": "integer", "button": "left|right", "clickCount": "1|2" }, "result": ["url", "title"] },
+    "insert": { "slice": "required", "args": { "text": "string" }, "result": ["url", "title"] },
+    "screenshot": { "slice": "required", "args": { "quality": "integer 20..90" }, "result": ["data", "mimeType", "width", "height"] },
+    "screencast": { "slice": "required", "args": { "on": "boolean" }, "result": ["screencast", "running"] },
+    "forget": { "slice": "required", "args": { "context": "string, optional" }, "result": ["forgotten"], "note": "no context: stop the browser and delete the whole profile -- every jar it held. With a context: dispose that jar alone." },
+    "stop": { "slice": "required", "args": {}, "result": ["running"] },
+    "context": {
+      "slice": "required",
+      "args": { "name": "string, the caller's vocabulary, e.g. console:memdiet8", "agent": "string, optional, whose jar", "hold": "boolean, optional" },
+      "result": ["name", "browserContextId", "created", "url", "title", "contexts"],
+      "note": "see spec/contexts.md. Every page op takes an optional args.context and answers with the context it used; a name this browser never opened is a refusal, never somebody else's session. Reuse is by name and by a LIVE browser context (a row whose context died with the process is gone, not resurrected). 'planned' meant the contract was fixed before the code; the slice driver implements it as of pc-tenant day/agent-browser-share, and the consumer's conformance test refuses the day an op marked required is missing."
+    },
+    "passkey": {
+      "slice": "planned",
+      "args": { "action": "list|enroll|remove", "context": "string, optional", "rpId": "string, for enroll/remove", "userHandle": "string base64, optional" },
+      "result": ["credentials"],
+      "note": "see spec/webauthn.md. The ceremony itself is not an op: it is the page's own sign-in, answered because the authenticator is present in the page session."
+    }
+  }
+}

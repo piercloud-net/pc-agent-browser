@@ -1,0 +1,19 @@
+{
+  "name": "pc-agent-browser",
+  "version": "0.1.3",
+  "private": true,
+  "description": "The agent browser: one Helium pin, one ops wire, one set of jar and passkey primitives, and the cases both consumers are graded by.",
+  "type": "module",
+  "bin": {
+    "pc-browser": "bin/pc-browser.mjs"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "bundle": "node tools/bundle.mjs",
+    "check": "tools/check.sh",
+    "driver": "node bin/pc-browser.mjs driver",
+    "subject": "node bin/pc-browser.mjs subject"
+  }
+}

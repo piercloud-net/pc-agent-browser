@@ -1,0 +1,93 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "The one pin this contract repository owns is Helium's (pin/helium.json): a version, two archive names and two sha256. Renovate bumps the version from imputnet/helium-linux's GitHub releases and touches nothing else, because the rest of the file is bytes: a version bump alone makes tools/check.sh red (each archive must carry the version) until a lane re-measures both archives and their digests, which is the rule pc-tenant states for its own byte-bearing pins (no pin Renovate does not scan, and a pin whose bump needs bytes regenerated fails its own check until a lane regenerates it). The Helium version has four parts (0.23.4.1), so it needs loose versioning: semver cannot parse it and semver-coerced would silently drop the fourth part and stop seeing rebuilds. Two consumers follow this file: pc-host tools/verification-browser and pc-tenant ansible/roles/slice_browser. Nothing else here is a dependency: schema/ and spec/ are data and prose.",
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "The Helium pin, and only it: the top-level \"version\" at the file's own two-space indent, so the 'history' rows below (which also carry a version) are never read as the pin. version+arch+sha256 is what a consumer vendors, so only the version moves here; the archives and digests are re-measured by a lane in the same PR before it can be green.",
+      "managerFilePatterns": [
+        "/^pin/helium\\.json$/"
+      ],
+      "matchStrings": [
+        "\\n  \"version\": \"(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+)\""
+      ],
+      "depNameTemplate": "imputnet/helium-linux",
+      "datasourceTemplate": "github-releases",
+      "versioningTemplate": "loose"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Helium is one PR of its own, labelled, and never automerged: the bytes behind the version are a lane's, so a bot cannot land it even when the soak has passed.",
+      "matchPackageNames": [
+        "imputnet/helium-linux"
+      ],
+      "groupName": "helium",
+      "addLabels": [
+        "helium"
+      ],
+      "automerge": false,
+      "prPriority": 10
+    },
+    {
+      "description": "GitHub Actions get a 7-day soak and never automerge: an action executes with the workflow's permissions from the moment its branch exists, so it is the slowest class to adopt (the fleet's own rule, presets/fleet.json in cad0p/pc-renovate).",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "minimumReleaseAge": "7 days",
+      "automerge": false,
+      "pinDigests": true
+    },
+    {
+      "description": "Majors are always manual, including vulnerability fixes.",
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "automerge": false
+    },
+    {
+      "description": "The update types Renovate cannot age (pin, bump, lockfileUpdate, rollback) are refused rather than exempted, so the soak below is true of everything that opens. A range-shape move is a human's pin, not a bot's.",
+      "matchUpdateTypes": [
+        "pin",
+        "bump",
+        "lockfileUpdate",
+        "rollback"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "One grouped PR per repository for every non-major update Renovate can age (owner ruling 2026-11-22); majors stay one PR each.",
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "digest",
+        "pinDigest"
+      ],
+      "groupName": "non-major updates"
+    },
+    {
+      "description": "A vulnerability alert that names a fix release skips the soak for every update type and manager. Last on purpose: packageRules apply in order, so a rule placed after it would re-apply an age to a fix.",
+      "matchJsonata": [
+        "isVulnerabilityAlert = true and $exists(vulnerabilityFixVersion)"
+      ],
+      "minimumReleaseAge": null
+    }
+  ],
+  "extends": [
+    "config:recommended"
+  ],
+  "pinDigests": true,
+  "osvVulnerabilityAlerts": true,
+  "vulnerabilityAlerts": {
+    "vulnerabilityFixStrategy": "lowest"
+  },
+  "minimumReleaseAge": "1 day",
+  "internalChecksFilter": "strict",
+  "lockFileMaintenance": {
+    "enabled": false
+  },
+  "labels": [
+    "dependencies"
+  ],
+  "automerge": false
+}
