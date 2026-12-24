@@ -10,14 +10,13 @@
 #   pin/xvfb.json          the screen's pin (the X server a consumer's tree carries, spec/launch.md)
 #   SHA256SUMS             the sha256 of the four above, in this order
 #
-# It is NOT signed, and that is a decision with a reason (2026-12-23): the platform's
-# signer is pc-mint, and pc-mint signs pc-tenant's release MANIFEST under a key that is
-# born inside its guest — it verifies against an initrd gate and image/trust/release.pub.pem,
-# which is a different object from a browser archive, and it is reachable only from the
-# cut host. Rather than invent a second signing story here, a consumer pins this release
-# the way pc-tenant already pins every other archive it carries: the tag, the commit, and
-# the sha256 of the bytes (.pc-archive-sha256). When pc-mint grows an archive verb, this
-# is the one place that changes.
+# It is NOT signed, and that is a decision with a reason: what the platform's release
+# signer signs is the consumer's release MANIFEST under a key that is born inside its
+# guest — it verifies against an initrd gate and a published key, which is a different
+# object from a browser archive, and it is reachable only from the cut host. Rather than
+# invent a second signing story here, a consumer pins this release the way the consumer
+# already pins every other archive it carries: the tag, the commit, and the sha256 of the
+# bytes. When the signer grows an archive verb, this is the one place that changes.
 #
 # Deterministic: the bundle is byte-stable for a given tree, so anyone with the tag can
 # re-derive SHA256SUMS and compare.

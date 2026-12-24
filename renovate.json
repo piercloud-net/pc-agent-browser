@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "The one pin this contract repository owns is Helium's (pin/helium.json): a version, two archive names and two sha256. Renovate bumps the version from imputnet/helium-linux's GitHub releases and touches nothing else, because the rest of the file is bytes: a version bump alone makes tools/check.sh red (each archive must carry the version) until a lane re-measures both archives and their digests, which is the rule pc-tenant states for its own byte-bearing pins (no pin Renovate does not scan, and a pin whose bump needs bytes regenerated fails its own check until a lane regenerates it). The Helium version has four parts (0.23.4.1), so it needs loose versioning: semver cannot parse it and semver-coerced would silently drop the fourth part and stop seeing rebuilds. Two consumers follow this file: pc-host tools/verification-browser and pc-tenant ansible/roles/slice_browser. Nothing else here is a dependency: schema/ and spec/ are data and prose.",
+  "description": "The one pin this contract repository owns is Helium's (pin/helium.json): a version, two archive names and two sha256. Renovate bumps the version from imputnet/helium-linux's GitHub releases and touches nothing else, because the rest of the file is bytes: a version bump alone makes tools/check.sh red (each archive must carry the version) until a lane re-measures both archives and their digests, which is the rule the consumer states for its own byte-bearing pins (no pin Renovate does not scan, and a pin whose bump needs bytes regenerated fails its own check until a lane regenerates it). The Helium version has four parts (0.23.4.1), so it needs loose versioning: semver cannot parse it and semver-coerced would silently drop the fourth part and stop seeing rebuilds. Two consumers follow this file: the laptop's tooling and the consumer's browser role. Nothing else here is a dependency: schema/ and spec/ are data and prose.",
   "customManagers": [
     {
       "customType": "regex",
@@ -30,7 +30,7 @@
       "prPriority": 10
     },
     {
-      "description": "GitHub Actions get a 7-day soak and never automerge: an action executes with the workflow's permissions from the moment its branch exists, so it is the slowest class to adopt (the fleet's own rule, presets/fleet.json in cad0p/pc-renovate).",
+      "description": "GitHub Actions get a 7-day soak and never automerge: an action executes with the workflow's permissions from the moment its branch exists, so it is the slowest class to adopt (the fleet's own rule for renovate presets).",
       "matchManagers": [
         "github-actions"
       ],

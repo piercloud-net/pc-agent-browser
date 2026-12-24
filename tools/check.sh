@@ -143,4 +143,70 @@ for spec in spec/contexts.md spec/webauthn.md spec/launch.md pin/helium.json pin
   grep -q -- "$(basename -- "$spec")" README.md || fail "README.md does not name $spec"
 done
 
+# 5. The tree is public, so nothing private may be in it. This repo is published, and its
+#    tree used to name one machine's home and scratch roots, a family of private
+#    repositories and a console account; the history keeps that, and this is what keeps it
+#    out of the tree. Every tracked file is read -- dist/ included, because a generated file
+#    is still published bytes -- and a vendored copy, with no .git to ask, is read whole. A
+#    red line under dist/ is a bundle older than src/ (tools/bundle.mjs): the artifact is
+#    what a consumer ships, so it is rebundled, never exempted.
+#    The deny list is written in fragments and as classes: this file is public too, and a
+#    list that spells the names it denies is the same leak one file over.
+list_tree() {
+  if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    git ls-files
+  else
+    find . -type f -not -path './.git/*' | sed 's|^\./||'
+  fi
+}
+# Paths, host names, and the two private names that are not pc-*: an absolute home, a
+# scratch root, a HOST under a name this repo may otherwise say (the bare word, and the
+# org's hyphenated one, are ours), a person's own org and its notes repository.
+private_re="$(printf '%s' '/ho''me/[a-z][a-z0-9_.-]*/|/da''ta/tmp|\.pier''cloud\.net|ca''d0p|Gol''dmine')"
+# The classes that HAVE a public side are tokens held against an allow list instead, because
+# a grep has no lookahead: the pc-* words this tree still needs (the product's own, this
+# file's scratch folder, the shared folder, the page marker) and the console accounts,
+# which are the made-up ones and the cases' one-letter placeholders.
+token_re='pc-[a-z0-9][a-z0-9-]*|console:[a-z0-9][a-z0-9._<>-]*'
+allowed=' pc-agent-browser pc-agent-browser-parity pc-browser pc-browser-helium pc-browser-share pc-ref console:alice console:bob '
+public_word() {
+  case " $allowed " in *" $1 "*) return 0 ;; esac
+  [[ "$1" =~ ^console:[a-z]$ ]] && return 0
+  return 1
+}
+# <file>:<line>:<what> for every hit that is not allowed, and nothing when the tree is clean.
+private_hits() { # $@ = the files to read
+  grep -InHEio -- "$private_re" "$@" || true
+  { grep -onHE -- "$token_re" "$@" || true; } | while IFS= read -r hit; do
+    # file:line:what -- and the what may hold a colon of its own ("console:<account>"), so
+    # the prefix comes off one field at a time, never with a greedy ##*:.
+    word="${hit#*:}"
+    public_word "${word#*:}" || printf '%s\n' "$hit"
+  done
+}
+
+mapfile -t files < <(list_tree)
+[ "${#files[@]}" -gt 0 ] || fail 'the deny list was given no files to read: it would pass a tree it never looked at'
+leaks="$(private_hits "${files[@]}")"
+[ -z "$leaks" ] || fail "the tree names something private (file:line:what): $(printf '%s' "$leaks" | tr '\n' ' ')"
+
+# And the list must be able to SEE. One bad sample per class, assembled the way the patterns
+# are, and a sample that passes is a class this check cannot catch -- the mutant loop's
+# lesson (section 3) turned on the check itself.
+samples=(
+  '/ho''me/someone/.cache'
+  '/da''ta/tmp/lane'
+  'pc-''host/tools/x'
+  'console.pier''cloud.net'
+  'console:''somebody'
+  'ca''d0p/x'
+  'Gol''dmine/x'
+)
+for sample in "${samples[@]}"; do
+  if printf '%s\n' "$sample" | grep -qE -- "$private_re"; then continue; fi
+  word="$(printf '%s\n' "$sample" | grep -oE -- "$token_re" | head -n 1 || true)"
+  if [ -n "$word" ] && ! public_word "$word"; then continue; fi
+  fail "the deny list passed its own sample ($sample): one class it exists for is invisible to it"
+done
+
 echo "ok: pc-agent-browser checks"

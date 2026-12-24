@@ -1,7 +1,7 @@
 # The passkey ceremony
 
 A non-human agent signing in with a passkey. The laptop has done it since
-2026-12-13 (`console_login.py`, the piercloud console's usernameless
+2026-12-13 (its console login client, the piercloud console's usernameless
 `/login`); the slice has never done it (`WebAuthn.*` appears nowhere in
 `driver.mjs`, and Helium runs with `--password-store=basic`). This file is the
 ceremony both obey; `conformance/cases.json` pins the option map and the
@@ -116,8 +116,8 @@ The slice's agent holds **its own** credentials, never a copy of the person's:
   `WebAuthn.getCredentials` and stores it. Nothing is imported from anywhere.
 * `passkey remove` deletes the row **and** the site's side (a passkey deleted
   only here is a passkey the site still lists; the panel says so).
-* The person's passkeys (Bitwarden, the laptop's `soft_authn.py`) never enter
-  this machine. A passkey that can sign in to the person's accounts is not a
-  thing the tenant's image may carry, and the slice's threat model
-  (`pc-tenant/decisions/2026-12-14-agent-browser-in-the-slice`) is the reason
-  this sentence is in the contract rather than in a comment.
+* The person's passkeys (Bitwarden, the laptop's own passkey store) never
+  enter this machine. A passkey that can sign in to the person's accounts is not
+  a thing the tenant's image may carry, and the slice's threat model (a decision
+  recorded in the consumer's tree) is the reason this sentence is in the contract
+  rather than in a comment.

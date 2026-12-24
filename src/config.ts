@@ -10,11 +10,8 @@ export const PROFILE = process.env.PC_BROWSER_PROFILE || `${process.env.HOME || 
  * THE PROFILE IS THE BROWSER'S MEMORY, AND A MEMORY IN A SWEPT ROOT IS NOT ONE.
  *
  * Cookies, sign-ins, storage and the jar ledger live in the profile. A profile under a
- * temporary root is emptied by whatever sweeps that root: the laptop's own scratch root
- * (/data/tmp) has deleted a lane's whole folder once (2026-12-23 07:38Z, recorded in
- * pc-host's user-walk RECIPE), and pc-reclaim-tmp.sh drops /data/tmp entries after 7 days,
- * or after 12 hours when the root filesystem is under 20 GiB free — which it was all day on
- * 2026-12-23 (/data 17 GiB free at 16:17Z, 14 GiB at 17:46Z, so the valve stays open).
+ * temporary root is emptied by whatever sweeps that root: the laptop's scratch root reaps
+ * entries after 7 days, or after 12 hours when the root filesystem is under 20 GiB free.
  * The default above is never in one of those roots; an OVERRIDE that
  * puts the memory there is refused by name, at launch, before a browser is started into it:
  * a sign-in that a sweep can delete is worse than no sign-in, because it looks kept.
@@ -34,21 +31,21 @@ export function profileRefusal(profile = PROFILE, tmpdir = process.env.TMPDIR ||
     const t = tmpdir.endsWith("/") ? tmpdir : tmpdir + "/";
     if (t.length > 1) roots.add(t);
   }
-  // The MOST SPECIFIC match names the refusal: this machine's TMPDIR is /data/tmp, which
-  // contains /tmp/ as a substring, and "under /tmp/" would send an operator looking in the
-  // wrong place. Longest root first.
+  // The MOST SPECIFIC match names the refusal: a TMPDIR of /srv/scratch/tmp contains
+  // /tmp/ as a substring, and "under /tmp/" would send an operator looking in the wrong
+  // place. Longest root first.
   const matched = [...roots].filter((r) => withSlash.startsWith(r) || withSlash.includes(r)).sort((a, b) => b.length - a.length);
   // Say which of the two it is: a path that merely CONTAINS a temp segment (a scratch root
-  // under /data/tmp) is not "under /tmp", and an operator reading the refusal has to be able
-  // to find the segment we mean.
+  // named in TMPDIR) is not "under /tmp", and an operator reading the refusal has to be
+  // able to find the segment we mean.
   for (const root of matched) {
     const where = withSlash.startsWith(root) ? `is under ${root}` : `contains ${root}`;
     return `the profile ${profile} ${where}, a temporary root: a swept profile is a browser that forgets its sign-ins, so this one is not started into. Point PC_BROWSER_PROFILE at persistent storage (mode 0700), one profile per machine — inside the piercloud, one per piercloud.`;
   }
   return null;
 }
-// The one folder the browser user and the agent share (slice_browser_share in
-// the role): regular files only, opened with no symlink following. The agent
+// The one folder the browser user and the agent share (the share the consumer's
+// browser role creates): regular files only, opened with no symlink following. The agent
 // can plant a symlink here that points into the profile; a browser-side open
 // that followed it would read the profile as pc-browser and hand it to a page.
 export const SHARE = process.env.PC_BROWSER_SHARE || "/srv/pc-browser-share";
@@ -65,8 +62,8 @@ export const HEIGHT = 800;
 // headless argv (screen 800x600 under a 1280x800 window), and no override may bring it back.
 export const SCREEN_WIDTH = Math.max(WIDTH + 320, Number(process.env.PC_BROWSER_SCREEN_WIDTH) || 1920);
 export const SCREEN_HEIGHT = Math.max(HEIGHT + 100, Number(process.env.PC_BROWSER_SCREEN_HEIGHT) || 1080);
-// The X server of the browser's own tree (pc-tenant's slice_browser archive carries it, and
-// the pin's release notes say which packages; PC_BROWSER_XVFB names it).
+// The X server of the browser's own tree (the consumer's image carries it, and the pin's
+// release notes say which packages; PC_BROWSER_XVFB names it).
 // Default: the tree the BROWSER was named from — <its dirname>/../lib/usr/bin/Xvfb, i.e.
 // /opt/pc-browser/lib/usr/bin/Xvfb for the slice's tree and the same layout for any other —
 // so a consumer that places the archive and its screen in one prefix states one path, not two.
@@ -83,19 +80,19 @@ export const XKB_DIR = String(process.env.PC_BROWSER_XKB_DIR || "").trim();
 //                     not a media-query override. The laptop runs this too, once it adopts the
 //                     engine (steps 7-8 of #7).
 //   existing          runs headed on the DISPLAY/WAYLAND_DISPLAY it was started with: a launcher
-//                     that owns its own seat (the laptop's private sway output until it adopts
-//                     the engine) hands the browser that seat, and the driver does not start one.
+//                     that owns its own seat (a private compositor output until it adopts the
+//                     engine) hands the browser that seat, and the driver does not start one.
 //   headless          --headless=new, the shape before 2026-12-23. ROLLBACK ONLY: it reports
 //                     HeadlessChrome in the UA and no pointer, i.e. it says "robot" out loud,
 //                     which is exactly what this change removes. Kept so a releasable artifact
 //                     can be taken back without a new release, and nothing else.
 export const DISPLAY_MODE = String(process.env.PC_BROWSER_DISPLAY || "screen").trim().toLowerCase();
 export const NAV_TIMEOUT_MS = 20000;
-// One request answers inside this: under the home front's 30 s cut and
-// pc-agentd's 45 s link bound, so the caller gets the reason, not a bare timeout.
+// One request answers inside this: under the home front's 30 s cut and the
+// agent daemon's 45 s link bound, so the caller gets the reason, not a bare timeout.
 // THE CLOCK STARTS WHEN THE LINE ARRIVES, NOT WHEN ITS HANDLER IS DEQUEUED: the
 // driver runs one request at a time, so a clock that started after the queue let a
-// navigate behind a slow launch/status/screencast die at pc-agentd's 45 s bound with
+// navigate behind a slow launch/status/screencast die at the agent daemon's 45 s bound with
 // the last stderr line "the browser is up" and no cause.
 export const OP_DEADLINE_MS = Math.max(200, Number(process.env.PC_BROWSER_OP_DEADLINE_MS) || 25000);
 export const LAUNCH_TIMEOUT_MS = 15000;

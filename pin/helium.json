@@ -20,17 +20,17 @@
   },
   "measured": {
     "on": "2026-12-20",
-    "by": "pc-tenant image/browser/build.sh -- the release archive is a function of this pin",
-    "evidence": "pc-tenant ansible/roles/slice_browser/defaults/main.yml (slice_browser_helium_*), and the archive digest it feeds in slice_browser_stamp"
+    "by": "the consumer's image build -- the release archive is a function of this pin",
+    "evidence": "the consumer's browser role defaults (its helium version and digests), and the archive digest its stamp carries"
   },
   "consumers": {
-    "pc-host/tools/verification-browser": "the laptop's default HELIUM_VERSION (agent-browser.sh) must equal version, and its Dockerfile tag follows it",
-    "pc-tenant/ansible/roles/slice_browser": "slice_browser_helium_version and slice_browser_helium_sha256_{amd64,arm64} must equal this file, which is what linux_arch/sha256 are for"
+    "the laptop's tooling": "its default HELIUM_VERSION must equal version, and its image tag follows it",
+    "the consumer's browser role": "its helium version and its two sha256 must equal this file, which is what linux_arch/sha256 are for"
   },
   "history": [
     {
       "version": "0.22.7.1",
-      "note": "the laptop's agent-browser.sh default until this pin existed; it is BELOW what console_login.py's measured mechanics were verified against (0.23.1.1 / Chrome 159), so the slice was never the side that drifted on paper -- the laptop's default was"
+      "note": "the laptop's launcher default until this pin existed; it is BELOW what the laptop's measured console login was verified against (0.23.1.1 / Chrome 159), so the slice was never the side that drifted on paper -- the laptop's default was"
     }
   ]
 }

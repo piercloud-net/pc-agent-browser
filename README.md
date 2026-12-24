@@ -5,22 +5,21 @@ both consumers — the engine in `src/`, the artifact in `dist/driver.mjs`, one 
 one ops vocabulary, one set of context (jar) semantics, one passkey ceremony, and the
 cases that grade every build (`pin/`, `schema/`, `spec/`, `conformance/`).
 
-> **Where this is, 2026-12-23.** Owner ruling 2026-12-21T02:41Z (*"why no code in
-> pc-agent-browser? why not publish both there and let them share their primitives and
-> checks?"*); issue #7 carries the ten-step migration and the threat-model line.
-> **v0.1.0 is the first release.** It carries today's engine — the 2026-12-21 port plus
-> every change the slice's driver took after it, so the artifact is not a snapshot of the
-> port but of the driver as it stands — and pc-tenant vendors it byte for byte in place of
-> its own `driver.mjs`. The laptop is **not** converted yet: it still runs its Python on
-> `:9333` and reaches nothing here (steps 7 and 8). The threat-model line holds: no
-> provider login, no keychain, no unlock/approve ceremony enters the artifact.
+> **Where this is.** One engine, published here and vendored by both consumers; issue #7
+> carries the ten-step migration and the threat-model line. **v0.1.0 is the first
+> release.** It carries today's engine — the port plus every change the slice's driver
+> took after it, so the artifact is not a snapshot of the port but of the driver as it
+> stands — and the consumer that ships it in a VM vendors it byte for byte in place of
+> its own `driver.mjs`. The laptop's tooling is **not** converted yet: it still runs its
+> Python on `:9333` and reaches nothing here (steps 7 and 8). The threat-model line
+> holds: no provider login, no keychain, no unlock/approve ceremony enters the artifact.
 
-Owner ruling (2026-12-21 02:02Z, B): one shared agent-browser **core**, used by both
+One shared agent-browser **core**, used by both
 
 | side | where | what it is |
 | --- | --- | --- |
-| the laptop | `pc-host/tools/verification-browser` (`cdp.py`, `console_login.py`) | the operator's tooling: a headed Helium on `:9333` behind a private sway output, per-lane pages and per-tenant jars, the passkey ceremonies, ~40 files of provider logins |
-| the slice | `pc-tenant` `ansible/roles/slice_browser` (`driver.mjs`) + `pc-agentd` (`src/browser.ts`) | the tenant's own browser inside the dev zone: a pinned Helium driven over a **CDP pipe** (no port anywhere), one tab, a `MemoryHigh`/`MemoryMax` bound, no `evaluate` verb |
+| the laptop | the laptop's own tools, in Python | the operator's tooling: a headed Helium on `:9333` behind a private compositor output, per-lane pages and per-tenant jars, the passkey ceremonies, ~40 files of provider logins |
+| the slice | its image (`driver.mjs`) + its agent daemon (`src/browser.ts`) | the tenant's own browser inside the dev zone: a pinned Helium driven over a **CDP pipe** (no port anywhere), one tab, a `MemoryHigh`/`MemoryMax` bound, no `evaluate` verb |
 
 ## What is shared, and in which form
 
@@ -31,10 +30,10 @@ same bytes:
 | shared as | file | why this form |
 | --- | --- | --- |
 | **code** (the engine) | `src/*.ts` → `dist/driver.mjs` | one implementation, one file, node builtins only. `tools/bundle.mjs` strips the types with node's own stripper, so publishing needs no dependency tree either. |
-| **data** (a pin) | `pin/helium.json` | one Helium version and per-arch sha256. The drift it kills is already in the tree: `agent-browser.sh` defaults `HELIUM_VERSION=0.22.7.1` while the slice pins `0.23.1.1`, and `console_login.py`'s measured mechanics say "Live-verified, Helium 0.23.1.1 / Chrome 159" — three answers in two repos. |
-| **data** (a schema) | `schema/ops.json` | the slice's JSON-lines vocabulary, producer `driver.mjs`, consumer `pc-agentd`. A schema is data; both sides already speak it. |
+| **data** (a pin) | `pin/helium.json` | one Helium version and per-arch sha256. The drift it kills is already in the tree: the laptop's launcher defaults `HELIUM_VERSION=0.22.7.1` while the slice pins `0.23.1.1`, and the laptop's own console notes say "Live-verified, Helium 0.23.1.1 / Chrome 159" — three answers in two trees. |
+| **data** (a schema) | `schema/ops.json` | the slice's JSON-lines vocabulary, producer `driver.mjs`, consumer the slice's agent daemon. A schema is data; both sides already speak it. |
 | **spec** | `spec/contexts.md`, `spec/webauthn.md`, `spec/launch.md` | the parts that are an *algorithm* rather than a format, written down where the code is: LRU disposal, the ledger row, the WebAuthn option map and credential encoding, the launch flags and what each one costs. A fix to any of them lands in `src/` once and reaches every consumer with the next release. |
-| **the cases** | `conformance/cases.json` + `conformance/run.mjs` | the executable form of the spec, and the one thing that grades a build before it ships: `--subject "<cmd>"` grades ANY implementation over the subject protocol, and pc-tenant's own runner holds its vendored copy to the same rows. |
+| **the cases** | `conformance/cases.json` + `conformance/run.mjs` | the executable form of the spec, and the one thing that grades a build before it ships: `--subject "<cmd>"` grades ANY implementation over the subject protocol, and the consumer's own runner holds its vendored copy to the same rows. |
 
 Evidence for "spec, not one implementation", from the two trees:
 
@@ -43,8 +42,8 @@ Evidence for "spec, not one implementation", from the two trees:
   laptop's whole client is built on `/json/list` and one WebSocket per page;
   neither exists over `--remote-debugging-pipe`.
 * The **runtimes are chosen, not accidental**: the slice runs `node` builtins
-  only, on the zone's own pinned `/opt/bb-sdk/bin/node`, with no dependency tree
-  inside the tenant's image; the laptop runs Python with a 205 KB `cdp.py`.
+  only, on the zone's own pinned node, with no dependency tree inside the
+  tenant's image; the laptop runs Python with a 205 KB CDP client.
 * The **auth surface is laptop-only and must stay there**: per-provider console
   logins, Bitwarden write-back, unlock/approve ceremonies. Shipping that into
   the tenant's image is a threat-model change, not a refactor.
@@ -54,9 +53,9 @@ Evidence for "spec, not one implementation", from the two trees:
 That last bullet is the line that survives the ruling unchanged, and it is why the
 artifact is a **driver**, not "the laptop's browser": what ships is the engine, the pin,
 the wire, the jar semantics and the passkey mechanics. The provider logins, the
-Bitwarden write-back and the unlock/approve ceremonies stay in pc-host, in Python, and
-reach the engine as a subprocess. A consumer pins *this repo* by tag, commit and sha256
-(see "Releases" below).
+Bitwarden write-back and the unlock/approve ceremonies stay in the laptop's tooling, in
+Python, and reach the engine as a subprocess. A consumer pins *this repo* by tag,
+commit and sha256 (see "Releases" below).
 
 ## Releases: what is published, and what a consumer pins
 
@@ -73,23 +72,22 @@ SHA256SUMS               the sha256 of the five above (path + digest, in that or
 
 A consumer vendors the bytes — no fetch at converge time, for the reason the slice's
 Helium is pinned by sha256: a network read during a converge is a decision nobody
-recorded — and pins them the way pc-tenant pins every archive it carries:
+recorded — and pins them the way the consumer pins every archive it carries:
 
 ```
 tag          v0.1.0
 commit       the tag's own commit on dev
-driver.mjs   sha256 of dist/driver.mjs   (pc-tenant ships it as the role's files/pc-browser/driver.mjs)
+driver.mjs   sha256 of dist/driver.mjs   (the consumer ships it as its browser role's file)
 ```
 
-**It is not signed, and that is a decision with a reason.** The platform's signer is
-pc-mint, and what pc-mint's `sign` verb signs is a pc-tenant release *manifest*: the object
-every slice's reader verifies against `image/trust/release.pub.pem` and an initrd gate,
-reachable only from the cut host with a caller certificate pinned inside the guest. A
-browser archive is not that object, and a second key story invented here would be a
-worse answer than the pin above. When pc-mint grows an archive verb, `tools/release.sh` is
-the one place that changes.
+**It is not signed, and that is a decision with a reason.** What the platform's release
+signer signs is the consumer's release *manifest*: the object every slice's reader
+verifies against a published key and an initrd gate, reachable only from the cut host
+with a caller certificate pinned inside the guest. A browser archive is not that object,
+and a second key story invented here would be a worse answer than the pin above. When
+the signer grows an archive verb, `tools/release.sh` is the one place that changes.
 
-The discipline is the consumer's own check: pc-tenant recomputes the digest of the file
+The discipline is the consumer's own check: it recomputes the digest of the file
 it ships and carries it in its invariant test, so a copy edited without a re-vendor is a
 red on the side that drifted.
 
@@ -106,7 +104,7 @@ cases that need one (`"requires": "browser"`, run by hand, never in hosted CI).
 ```
 bin/pc-browser.mjs   the one entry point. Two modes:
                        driver   the JSON-lines wire schema/ops.json describes (ops/1);
-                                what a slice's pc-agentd speaks over a pipe
+                                what the slice's agent daemon speaks over a pipe
                        subject  answer the conformance cases about THIS build
                                 (conformance/README.md, "Subjects")
 src/browser.ts       the engine: launching the pinned Helium, the CDP pipe, the one
@@ -142,13 +140,14 @@ that has always run a driver keeps running it unchanged.
   `MemoryMax=infinity`) whenever a user manager answers on DBus, so a
   `systemd-run --scope -p MemoryHigh=` bound stops binding the browser the moment
   that call succeeds.
-* `spec/webauthn.md` — the ceremony and the four traps `console_login.py` paid for.
+* `spec/webauthn.md` — the ceremony and the four traps the laptop's console login paid for.
 
 ## Working on this repo
 
 ```sh
-`tools/check.sh`          # the reference runner (both arms), the mutant proof, and the
-                        # pin/schema cross-checks -- all offline
+`tools/check.sh`          # the reference runner (both arms), the mutant proof, the
+                        # pin/schema cross-checks, and the deny list that keeps this tree
+                        # public -- all offline
 
 `node conformance/run.mjs --subject "<command>"`   # grade ANY implementation over the
                                                  # subject protocol (conformance/README.md)
@@ -163,12 +162,9 @@ that has always run a driver keeps running it unchanged.
                         # itself, SHA256SUMS. Deterministic: same tree, same bytes.
 ```
 
-Work lands on `dev`; `main` is the stable snapshot, as in `pc-tenant` and
-`pc-host`. Neither consumer imports this repo at run time: pc-tenant vendors
+Work lands on `dev`; `main` is the stable snapshot, as in both consumers' trees.
+Neither consumer imports this repo at run time: the consumer vendors
 `dist/driver.mjs` as its own `driver.mjs`, and the laptop reaches the same engine as a
-subprocess over the ops wire when it adopts it (pc-host #4560's neighbourhood, steps
-7 and 8 of issue #7).
+subprocess over the ops wire when it adopts it (steps 7 and 8 of this repo's issue #7).
 
-Written 2026-12-21 by the lane that merged the two browsers' contract
-(`pc-tenant` day/agent-browser-share). Design note:
-`Goldmine personal/github/pc-tenant/features/2026-12-21-agent-browser-share.md`.
+Written by the lane that merged the two browsers' contract.

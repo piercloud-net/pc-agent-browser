@@ -61,7 +61,7 @@ helium  --remote-debugging-pipe --user-data-dir=<profile> --window-size=1280,800
   `--no-sandbox`. `status.sandbox` reports which happened, and the panel shows it — the dev
   zone is the boundary when it is off.
 * **The screen is private like the profile.** The tree, the profile and the CDP pipe belong to
-  uid 3000 (pc-tenant's browser-own-user decision, #4497). A display server any uid in the zone
+  uid 3000 (the consumer's browser-own-user decision). A display server any uid in the zone
   could reach would put that back: any X client that can connect can read the screen's pixels
   and drive its input, which is the browser's session. So the server runs with an authority file
   of its own, mode 0600 (a MIT-MAGIC-COOKIE-1 record written by the driver), and a peer without
@@ -73,15 +73,15 @@ helium  --remote-debugging-pipe --user-data-dir=<profile> --window-size=1280,800
   `/usr/bin` alike; `PC_BROWSER_XKB_DIR` names the data instead when a consumer puts it
   elsewhere. `-xkbdir` is the only half an environment can move: the server runs its keymap
   compiler at an ABSOLUTE path compiled into it (`/usr/bin/xkbcomp`), not by `PATH`, so a
-  consumer whose image has nothing there must put the tree's compiler at that path (pc-tenant's
-  `slice_browser` role makes it a symlink inside the zone). Measured: without both, the
+  consumer whose image has nothing there must put the tree's compiler at that path (the
+  consumer's role makes it a symlink inside the zone). Measured: without both, the
   server exits with "Failed to activate virtual core keyboard".
 
 ## What the caller must provide
 
 The engine is one file and starts both processes, but it carries neither: the consumer
-provides the tree, and this is the whole list (pc-tenant's `slice_browser` role is the worked
-example — its `--setenv` block and its archive):
+provides the tree, and this is the whole list (its browser role is the worked example —
+its `--setenv` block and its archive):
 
 * `PC_BROWSER_BIN` — the pinned Helium binary (default `/opt/pc-browser/helium/chrome`).
 * `PC_BROWSER_XVFB` — the X server. Default: `<PC_BROWSER_BIN's dirname>/../lib/usr/bin/Xvfb`,
@@ -130,8 +130,9 @@ left the page unfocused, while sway put a window wider than its own output — t
 took off the laptop.
 
 **b. Through the engine, with the tree built from the release's own `.deb` lock** (each `.deb`
-verified against the lock's sha256 before it was extracted — pc-tenant's builder does the same),
-so this is the shape a slice runs and not a hand-built one. Rollback shape vs the shipped one:
+verified against the lock's sha256 before it was extracted — the consumer's builder does
+the same), so this is the shape a slice runs and not a hand-built one. Rollback shape vs the
+shipped one:
 
 | the engine, one navigate of the same page | display PSS | browser PSS | UA | pointer / hover | `hasFocus` | inner vs outer | screen |
 |---|---|---|---|---|---|---|---|
@@ -157,7 +158,7 @@ en-US, no media devices, `isUVPAA()` false, WebGL 1 and 2 through ANGLE/SwiftSha
 ## The rows that stay honest, and why
 
 * **`(pointer: fine)` is true only where the seat has a pointer.** On this shape it does. On a
-  compositor with `WLR_LIBINPUT_NO_DEVICES=1` — the laptop's private sway today — it does not,
+  compositor with `WLR_LIBINPUT_NO_DEVICES=1` — a private compositor today — it does not,
   and it will be true there the day the laptop runs this shape, not before.
 * **No platform authenticator.** `PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()`
   is false in every shape above, and in a plain browser on the same machine without one of our
@@ -170,10 +171,10 @@ en-US, no media devices, `isUVPAA()` false, WebGL 1 and 2 through ANGLE/SwiftSha
 
 ## `PC_BROWSER_DISPLAY=existing` — a seat the launcher owns
 
-Headed on the `DISPLAY`/`WAYLAND_DISPLAY` this process was started with (the laptop's private
-sway output until it adopts this launch). No screen is started, no authority file is written,
-`--disable-gpu` is not passed, and the driver refuses to start if there is no display at all.
-This is a compatibility arm with a date on it, not a second shape.
+Headed on the `DISPLAY`/`WAYLAND_DISPLAY` this process was started with (a private
+compositor output until it adopts this launch). No screen is started, no authority file is
+written, `--disable-gpu` is not passed, and the driver refuses to start if there is no
+display at all. This is a compatibility arm with a date on it, not a second shape.
 
 ## `PC_BROWSER_DISPLAY=headless` — the rollback
 
@@ -203,7 +204,7 @@ it moves itself into `app-org.chromium.Chromium-<pid>.scope` — out of the
 Same binary, same engine, same shape; the difference is the account's own numbers
 (`MemoryHigh=6G MemoryMax=8G CPUQuota=200%`, `CDP_MAX_TABS=8`, `CDP_MAX_CONTEXTS=3`, a reaper,
 `view`/`screenshot`/`unview`), and the fact that its screen is this X server instead of the
-private sway output. Headed remains **load-bearing, not cosmetic**: the passkey ceremony needs a
-focused page (`spec/webauthn.md`, trap 3), and `Target.activateTarget` is a no-op in a
-headless browser — which is why the headless shape needed `Emulation.setFocusEmulationEnabled`
-and this one does not.
+private compositor output. Headed remains **load-bearing, not cosmetic**: the passkey
+ceremony needs a focused page (`spec/webauthn.md`, trap 3), and `Target.activateTarget` is a
+no-op in a headless browser — which is why the headless shape needed
+`Emulation.setFocusEmulationEnabled` and this one does not.

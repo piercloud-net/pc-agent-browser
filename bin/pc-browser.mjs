@@ -2,9 +2,9 @@
 // pc-browser -- the agent browser, one entry point.
 //
 //   pc-browser driver     the browser itself: the JSON-lines wire schema/ops.json
-//                         describes (ops/1), on stdin/stdout. This is what a slice's
-//                         pc-agentd speaks over a pipe, and what the laptop's own
-//                         session launches.
+//                         describes (ops/1), on stdin/stdout. This is what the
+//                         slice's agent daemon speaks over a pipe, and what the
+//                         laptop's own session launches.
 //   pc-browser subject    answer the shared contract's conformance cases about THIS
 //                         build (conformance/README.md, "Subjects"). Nothing is
 //                         launched and no browser is needed: it is how a release is
