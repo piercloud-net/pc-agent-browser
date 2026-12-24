@@ -2,8 +2,8 @@
 // pc-browser 0.1.3 -- the agent browser, one file, node builtins only.
 //
 //   node pc-browser.mjs           the driver: the JSON-lines wire schema/ops.json
-//                                 describes (ops/1) on stdin/stdout. What a slice's
-//                                 pc-agentd speaks over a pipe, and what the laptop's
+//                                 describes (ops/1) on stdin/stdout. What the slice's
+//                                 agent daemon speaks over a pipe, and what the laptop's
 //                                 own session launches.
 //   node pc-browser.mjs subject   answer the shared contract's conformance cases
 //                                 about THIS build (nothing is launched).
@@ -31,11 +31,8 @@ export const PROFILE = process.env.PC_BROWSER_PROFILE || `${process.env.HOME || 
  * THE PROFILE IS THE BROWSER'S MEMORY, AND A MEMORY IN A SWEPT ROOT IS NOT ONE.
  *
  * Cookies, sign-ins, storage and the jar ledger live in the profile. A profile under a
- * temporary root is emptied by whatever sweeps that root: the laptop's own scratch root
- * (/data/tmp) has deleted a lane's whole folder once (2026-12-23 07:38Z, recorded in
- * pc-host's user-walk RECIPE), and pc-reclaim-tmp.sh drops /data/tmp entries after 7 days,
- * or after 12 hours when the root filesystem is under 20 GiB free — which it was all day on
- * 2026-12-23 (/data 17 GiB free at 16:17Z, 14 GiB at 17:46Z, so the valve stays open).
+ * temporary root is emptied by whatever sweeps that root: the laptop's scratch root reaps
+ * entries after 7 days, or after 12 hours when the root filesystem is under 20 GiB free.
  * The default above is never in one of those roots; an OVERRIDE that
  * puts the memory there is refused by name, at launch, before a browser is started into it:
  * a sign-in that a sweep can delete is worse than no sign-in, because it looks kept.
@@ -55,21 +52,21 @@ export function profileRefusal(profile = PROFILE, tmpdir = process.env.TMPDIR ||
     const t = tmpdir.endsWith("/") ? tmpdir : tmpdir + "/";
     if (t.length > 1) roots.add(t);
   }
-  // The MOST SPECIFIC match names the refusal: this machine's TMPDIR is /data/tmp, which
-  // contains /tmp/ as a substring, and "under /tmp/" would send an operator looking in the
-  // wrong place. Longest root first.
+  // The MOST SPECIFIC match names the refusal: a TMPDIR of /srv/scratch/tmp contains
+  // /tmp/ as a substring, and "under /tmp/" would send an operator looking in the wrong
+  // place. Longest root first.
   const matched = [...roots].filter((r) => withSlash.startsWith(r) || withSlash.includes(r)).sort((a, b) => b.length - a.length);
   // Say which of the two it is: a path that merely CONTAINS a temp segment (a scratch root
-  // under /data/tmp) is not "under /tmp", and an operator reading the refusal has to be able
-  // to find the segment we mean.
+  // named in TMPDIR) is not "under /tmp", and an operator reading the refusal has to be
+  // able to find the segment we mean.
   for (const root of matched) {
     const where = withSlash.startsWith(root) ? `is under ${root}` : `contains ${root}`;
     return `the profile ${profile} ${where}, a temporary root: a swept profile is a browser that forgets its sign-ins, so this one is not started into. Point PC_BROWSER_PROFILE at persistent storage (mode 0700), one profile per machine — inside the piercloud, one per piercloud.`;
   }
   return null;
 }
-// The one folder the browser user and the agent share (slice_browser_share in
-// the role): regular files only, opened with no symlink following. The agent
+// The one folder the browser user and the agent share (the share the consumer's
+// browser role creates): regular files only, opened with no symlink following. The agent
 // can plant a symlink here that points into the profile; a browser-side open
 // that followed it would read the profile as pc-browser and hand it to a page.
 export const SHARE = process.env.PC_BROWSER_SHARE || "/srv/pc-browser-share";
@@ -86,8 +83,8 @@ export const HEIGHT = 800;
 // headless argv (screen 800x600 under a 1280x800 window), and no override may bring it back.
 export const SCREEN_WIDTH = Math.max(WIDTH + 320, Number(process.env.PC_BROWSER_SCREEN_WIDTH) || 1920);
 export const SCREEN_HEIGHT = Math.max(HEIGHT + 100, Number(process.env.PC_BROWSER_SCREEN_HEIGHT) || 1080);
-// The X server of the browser's own tree (pc-tenant's slice_browser archive carries it, and
-// the pin's release notes say which packages; PC_BROWSER_XVFB names it).
+// The X server of the browser's own tree (the consumer's image carries it, and the pin's
+// release notes say which packages; PC_BROWSER_XVFB names it).
 // Default: the tree the BROWSER was named from — <its dirname>/../lib/usr/bin/Xvfb, i.e.
 // /opt/pc-browser/lib/usr/bin/Xvfb for the slice's tree and the same layout for any other —
 // so a consumer that places the archive and its screen in one prefix states one path, not two.
@@ -104,19 +101,19 @@ export const XKB_DIR = String(process.env.PC_BROWSER_XKB_DIR || "").trim();
 //                     not a media-query override. The laptop runs this too, once it adopts the
 //                     engine (steps 7-8 of #7).
 //   existing          runs headed on the DISPLAY/WAYLAND_DISPLAY it was started with: a launcher
-//                     that owns its own seat (the laptop's private sway output until it adopts
-//                     the engine) hands the browser that seat, and the driver does not start one.
+//                     that owns its own seat (a private compositor output until it adopts the
+//                     engine) hands the browser that seat, and the driver does not start one.
 //   headless          --headless=new, the shape before 2026-12-23. ROLLBACK ONLY: it reports
 //                     HeadlessChrome in the UA and no pointer, i.e. it says "robot" out loud,
 //                     which is exactly what this change removes. Kept so a releasable artifact
 //                     can be taken back without a new release, and nothing else.
 export const DISPLAY_MODE = String(process.env.PC_BROWSER_DISPLAY || "screen").trim().toLowerCase();
 export const NAV_TIMEOUT_MS = 20000;
-// One request answers inside this: under the home front's 30 s cut and
-// pc-agentd's 45 s link bound, so the caller gets the reason, not a bare timeout.
+// One request answers inside this: under the home front's 30 s cut and the
+// agent daemon's 45 s link bound, so the caller gets the reason, not a bare timeout.
 // THE CLOCK STARTS WHEN THE LINE ARRIVES, NOT WHEN ITS HANDLER IS DEQUEUED: the
 // driver runs one request at a time, so a clock that started after the queue let a
-// navigate behind a slow launch/status/screencast die at pc-agentd's 45 s bound with
+// navigate behind a slow launch/status/screencast die at the agent daemon's 45 s bound with
 // the last stderr line "the browser is up" and no cause.
 export const OP_DEADLINE_MS = Math.max(200, Number(process.env.PC_BROWSER_OP_DEADLINE_MS) || 25000);
 export const LAUNCH_TIMEOUT_MS = 15000;
@@ -131,8 +128,8 @@ export const REFS_MAX = 150;
 export const SLOW_OP_MS = 2000;
 
 // ---- src/log.ts --------------------------------------------------------
-// The two channels: one JSON line per answer on stdout (the wire pc-agent/1 BrowserLink
-// speaks), and diagnostics on stderr, where they never corrupt a reply.
+// The two channels: one JSON line per answer on stdout (the wire schema/ops.json
+// describes), and diagnostics on stderr, where they never corrupt a reply.
 
 export function out(object) {
   process.stdout.write(`${JSON.stringify(object)}\n`);
@@ -250,11 +247,11 @@ export function memoryCurrent() {
 
 /** The cgroup reading, for the log line of an op that was slow.
  *
- * WHY IT IS HERE (lane agent-browser-pier, 2026-12-22). pier's guest console carried
- * NO memory line at all -- no MemAvailable, no OOM, no memory.high -- so the only
- * place its browser's memory could have been read was this process's own stdout, and
- * on a 45 s silence it printed nothing. Now the slow op says what the scope was
- * charged with, which is also what the pid that froze was inside. */
+ * WHY IT IS HERE. One guest console carried NO memory line at all -- no MemAvailable,
+ * no OOM, no memory.high -- so the only place its browser's memory could have been
+ * read was this process's own stdout, and on a 45 s silence it printed nothing. Now
+ * the slow op says what the scope was charged with, which is also what the pid that
+ * froze was inside. */
 export function memoryNote() {
   const memory = memoryCurrent();
   if (!memory) return "";
@@ -468,30 +465,31 @@ export const OP_ARGS                           = {
 };
 
 // ---- src/browser.ts ----------------------------------------------------
-// pc-browser driver — your agent's browser, inside the dev zone (pc-tenant #1788).
+// pc-browser driver — your agent's browser, inside the dev zone.
 //
 // This engine is DEVELOPED HERE (pc-agent-browser, issue #7) and vendored into
-// pc-tenant as a release; the slice's copy of this file is byte-identical to what
-// ships, and conformance/cases.json is what holds it.
+// the consumer as a release; the slice's copy of this file is byte-identical to
+// what ships, and conformance/cases.json is what holds it.
 //
 // This process runs in `dev-tools` as the zone's `agent` uid, inside the
-// memory-capped systemd scope pc-agentd starts it in, and it is the ONLY thing
+// memory-capped systemd scope the agent daemon starts it in, and it is the ONLY thing
 // that can drive the browser:
 //
 //   - Helium starts with --remote-debugging-pipe, so CDP is fds 3 and 4 between
 //     this process and the browser. There is no port, on loopback or anywhere;
 //     nothing else in the zone, and nothing on the slice root, can attach.
 //   - It speaks one narrow protocol on its own stdio (JSON lines), the stdio
-//     of pc-agentd's `incus exec`. The vocabulary is schema/ops.json and nothing
-//     else: navigate, snapshot, click, type, key, scroll, screenshot, screencast,
-//     mouse, status, start, back, context (a jar), forget, stop.
+//     of the agent daemon's `incus exec`. The vocabulary is schema/ops.json and
+//     nothing else: navigate, snapshot, click, type, key, scroll, screenshot,
+//     screencast, mouse, status, start, back, context (a jar), forget, stop.
 //     There is no evaluate verb: the agent never runs its own script in a page.
 //   - One tab. A page that opens a window is folded back into the one tab.
 //   - stdin closing is the end: the browser is closed and the process exits,
-//     so an idle stop in pc-agentd (it closes the exec) leaves nothing behind.
+//     so an idle stop in the agent daemon (it closes the exec) leaves nothing
+//     behind.
 //
-// No dependencies: node builtins only, run by the zone's pinned node
-// (/opt/bb-sdk/bin/node). Every line on stdout is one JSON object.
+// No dependencies: node builtins only, run by the zone's pinned node.
+// Every line on stdout is one JSON object.
 
 // Everything the engine needs from the shared primitives (src/config.ts, log.ts, url.ts,
 // jars.ts, memory.ts). The engine itself is the next thing to split -- launch, cdp, the
@@ -529,7 +527,7 @@ function exitReason(stderr, exit) {
 /** An X authority file with one MIT-MAGIC-COOKIE-1 entry and a fresh cookie.
  *
  * WHY THE SCREEN NEEDS ONE (2026-12-23): the browser's tree, its profile and its CDP pipe
- * are private to uid 3000 on purpose (pc-tenant's browser-own-user decision, #4497: the
+ * are private to uid 3000 on purpose (the consumer's browser-own-user decision: the
  * agent's shell must not read the browser's sign-ins). A display server reachable by every
  * uid in the zone would put that back: any X client that can connect can read the screen's
  * pixels (XGetImage) and drive its input (XTEST), which is the browser's session. So the
@@ -580,7 +578,7 @@ function writeXauthority(file) {
  * focus: its core pointer is a device the page can really see (media queries answer it, X
  * has one whether or not a hand is on it) and the only window is the one on screen. The
  * compositors need a device to be created for them, which an unprivileged zone cannot do
- * (/dev/uinput is not there: pc-tenant's dev-zone restrictions).
+ * (/dev/uinput is not there: the dev zone's own restrictions).
  *
  * -displayfd is how the server says which display number it took, so there is no race and
  * no state: the number arrives on a pipe when the screen is ready. -terminate makes the
@@ -608,7 +606,7 @@ class Screen {
     if (this.child) await this.stopAndWait();
     if (!existsSync(XVFB)) {
       throw new Error(
-        `no X server at ${XVFB}: this launch shape runs the browser headed on a screen of its own, and the slice carries the server in the browser's tree (slice_browser's archive). PC_BROWSER_XVFB names it, and PC_BROWSER_DISPLAY=existing runs on the display this process was given instead.`,
+        `no X server at ${XVFB}: this launch shape runs the browser headed on a screen of its own, and the slice carries the server in the browser's tree (its role's archive). PC_BROWSER_XVFB names it, and PC_BROWSER_DISPLAY=existing runs on the display this process was given instead.`,
       );
     }
     const where = dirname(PROFILE);
@@ -1265,7 +1263,7 @@ class Browser {
   /** Open (or find again) one jar with one page in it. */
   async openContext({ name, agent, hold } = {}) {
     const wanted = String(name ?? "").trim();
-    if (wanted === "") throw new Error("context needs a name (the caller's own word, e.g. console:memdiet8)");
+    if (wanted === "") throw new Error("context needs a name (the caller's own word, e.g. console:alice)");
     await this.start();
     const rows = readLedger();
     const live = new Set(await this.browserContexts());
@@ -1438,7 +1436,7 @@ class Browser {
   /** Every navigation waiting for a load event that will now never come: a browser
    * that died under a page op is not going to fire Page.loadEventFired, and its
    * waiter would sit out the request's whole budget before answering "ok" about a
-   * browser that is gone. MEASURED (lane agent-browser-pier): an OOM-killed Helium
+   * browser that is gone. MEASURED: an OOM-killed Helium
    * under one navigate made the navigate answer in 25 075 ms; with this it is the
    * exit's own answer. */
   releaseLoadWaiters() {
@@ -1826,12 +1824,11 @@ async function handle(line, receivedAt = Date.now()) {
   }
 }
 
-// THE RUN, AND ONLY WHEN THIS FILE IS THE PROGRAM (pc-tenant lane
-// agent-browser-share, 2026-12-21). The shared contract's cases hold this driver's
-// vocabulary and its URL rule against pc-agent-browser's schema, and the honest way
-// to do that is to import THIS file and ask it -- not to keep a second list of op
-// names in a test, which is the copy that goes stale. So the module exports what the
-// cases need (OPS, checkUrl) and reads stdin only when node was pointed at it.
+// THE RUN, AND ONLY WHEN THIS FILE IS THE PROGRAM. The shared contract's cases hold
+// this driver's vocabulary and its URL rule against pc-agent-browser's schema, and the
+// honest way to do that is to import THIS file and ask it -- not to keep a second list
+// of op names in a test, which is the copy that goes stale. So the module exports what
+// the cases need (OPS, checkUrl) and reads stdin only when node was pointed at it.
 export function main() {
   // Nothing this driver or Helium creates is for everyone. In the shared folder the
   // setgid bit makes the group the agent's, so the agent reads those files; in the
@@ -1866,7 +1863,7 @@ export function main() {
 // repo: `node bin/pc-browser.mjs driver`) and the bundle's own footer
 // (tools/bundle.mjs, which the zone runs as `node <zone>/driver.mjs`). An import
 // from anywhere else gets the exports and no stdin reader, which is what a
-// conformance runner and pc-agentd's link test both do.
+// conformance runner and the agent daemon's link test both do.
 
 // ---- src/conformance.ts ------------------------------------------------
 // THIS implementation as a conformance subject (conformance/README.md, "Subjects"):
