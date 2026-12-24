@@ -1,7 +1,7 @@
 {
   "schema": "pc-agent-browser/pin/1",
   "upstream": "https://github.com/imputnet/helium-linux",
-  "version": "0.23.1.1",
+  "version": "0.23.4.1",
   "chrome": "159.0.8154.58",
   "asset_pattern": "helium-{{version}}-{{arch}}_linux.tar.xz",
   "assets": {
