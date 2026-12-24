@@ -1,0 +1,5 @@
+# tools/ci-image-inputs -- the files the gate's runner hashes into this repo's CI image tag.
+# One repo-relative path per line. Keep equal to the ci-image-inputs: block in docs/verification.md.
+# The list names itself, so an edit to the set of inputs moves the tag too.
+tools/ci-image-inputs
+tools/ci.Dockerfile
