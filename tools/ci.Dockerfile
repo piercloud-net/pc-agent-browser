@@ -7,7 +7,7 @@
 #
 # Node is the version the consumer's image ships, by index digest, so the checks run on the node that
 # runs the artifact. The checks need git, node and python3; the runner itself needs bash, git, jq and python3.
-FROM node:22.23.3-bookworm-slim@sha256:3ed98443660ff48413b5af19ecefce3b9d50845a901a43420d47cc63a9fddbe9 AS ci
+FROM node:26.15.1-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS ci
 
 RUN printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d \
  && chmod 0755 /usr/sbin/policy-rc.d \
