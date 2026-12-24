@@ -6,13 +6,14 @@
 // usage: node tools/wire-parity.mjs "<old command>" "<new command>"
 //
 // Written for the port into this repo (issue #7, step 2), kept for the two moves that
-// follow it: pc-tenant switching its vendored driver to a release (step 5) and the
+// follow it: the consumer switching its vendored driver to a release (step 5) and the
 // laptop adopting the same artifact (step 7). Both are "same behaviour, new bytes",
 // and this is how that claim stops being a claim.
 //
 // Normalised: the ready event's pid (a different process) and memory.current (a
 // process's own reading). Everything else is compared byte for byte.
 import { spawn } from "node:child_process";
+import { tmpdir } from "node:os";
 
 const OLD = process.argv[2];
 const NEW = process.argv[3];
@@ -53,7 +54,7 @@ function run(command, env) {
   });
 }
 
-const env = { ...process.env, PC_BROWSER_BIN: "/nonexistent/pc-browser-helium", PC_BROWSER_PROFILE: "/data/tmp/pc-agent-browser-b/parity-profile" };
+const env = { ...process.env, PC_BROWSER_BIN: "/nonexistent/pc-browser-helium", PC_BROWSER_PROFILE: `${tmpdir()}/pc-agent-browser-parity/parity-profile` };
 const [a, b] = await Promise.all([run(OLD, env), run(NEW, env)]);
 const normal = (text) =>
   text

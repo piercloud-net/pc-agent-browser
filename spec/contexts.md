@@ -7,12 +7,12 @@ the semantics both implementations obey; the cases in `conformance/cases.json`
 
 ## Why the thing exists, in one paragraph each side has paid for
 
-The laptop's version (pc-host #4560, merged 2026-12-21T01:53Z): one persistent
-agent profile, five lanes, one jar. A second sign-in to the same site overwrote
-the first, and a read then answered about *the account that was signed in* rather
-than about the product. The slice's version (`driver.mjs`, today): one profile,
-one tab, and `forget` — the only session verb — deletes every jar at once, so
-there is no way to say whose session an answer used either.
+The laptop's version: one persistent agent profile, five lanes, one jar. A second
+sign-in to the same site overwrote the first, and a read then answered about *the
+account that was signed in* rather than about the product. The slice's version
+(`driver.mjs`, today): one profile, one tab, and `forget` — the only session
+verb — deletes every jar at once, so there is no way to say whose session an answer
+used either.
 
 ## Identity
 
@@ -22,7 +22,7 @@ there is no way to say whose session an answer used either.
 * `agent` (optional) records *whose* jar it is when more than one agent shares the
   browser. Empty means "the one agent this browser has".
 * Names in use, by convention:
-  `console:<account>` (the piercloud console as `memdiet8`, `test`, `tutto`…),
+  `console:<account>` (the piercloud console as `alice`, `bob`…),
   `site:<host>:<account>` (any other site), `agent:<agent>` (an agent's own
   browsing jar). The convention is the reader's; the implementation never
   depends on it.
@@ -33,7 +33,7 @@ One JSON file, one read-modify-write under `flock`, one atomic rewrite
 (`<file>.tmp` then rename). Rows:
 
 ```
-{ "name": "console:memdiet8", "agent": "", "born": <unix>, "used": <unix>,
+{ "name": "console:alice", "agent": "", "born": <unix>, "used": <unix>,
   "hold": false, "browserContextId": "<cdp id>" }
 ```
 
@@ -59,13 +59,12 @@ One JSON file, one read-modify-write under `flock`, one atomic rewrite
   profile on disk. So: a jar is for a borrowed identity that must be kept apart
   (a tenant's console, a second account); a step whose *value* is being a browser
   the site has seen before runs in the default context. On the laptop that is
-  `cdp.py --shared` / `CDP_SHARED_CONTEXT=1`; `soft_authn.py signin --context
-  default` and `pc_update_approve.py` (whose default is `default`) already do it,
-  and **`console_login.py` is the deliberate counter-example**: a tenant's console
-  session lives in `console:<alias>`, and the default context is never read for a
-  tenant and never written (`console_login.py:83-84`). The rule is "the identity the
-  step's value depends on": the machine's own standing sign-in goes in the profile,
-  a borrowed one does not.
+  `CDP_SHARED_CONTEXT=1` on its CDP client, and its passkey helper takes `--context
+  default` while its approve tool defaults to it; **its console login is the
+  deliberate counter-example**: a tenant's console session lives in `console:<alias>`,
+  and the default context is never read for a tenant and never written. The rule is
+  "the identity the step's value depends on": the machine's own standing sign-in goes
+  in the profile, a borrowed one does not.
 * **A profile in a swept root is not a memory.** `src/config.ts` carries the
   measured version of this (an override under `/tmp`, `/var/tmp`, `/dev/shm` or
   `$TMPDIR` is refused at launch, by name), and the rule the consumer keeps is:
@@ -84,9 +83,9 @@ the default context keeps the one tab the driver already maintains. A second
 `navigate` inside a context navigates that context's page.
 
 **Never dispose the last page of the browser.** On the laptop a window closed is
-the session stopped (`cdp.py`'s `room = max(0, len(remaining) - 1)`); over a pipe
-the last target going away can end the process, so eviction that would empty the
-browser is a refusal, not a disposal.
+the session stopped (`room = max(0, len(remaining) - 1)` in its client); over a
+pipe the last target going away can end the process, so eviction that would empty
+the browser is a refusal, not a disposal.
 
 ## Least-recently-used disposal — the exact rule
 

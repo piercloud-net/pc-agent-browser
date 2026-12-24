@@ -108,8 +108,8 @@
       "kind": "ledger-row",
       "requires": "pure",
       "note": "The row both sides write. 'used' falls back to 'born'; browserContextId is per-process and never an identity.",
-      "input": { "name": "console:memdiet8", "agent": "", "born": 1766000000, "used": null, "hold": false, "browserContextId": "8f0a" },
-      "expect": { "name": "console:memdiet8", "agent": "", "born": 1766000000, "used": 1766000000, "hold": false, "orderKey": 1766000000 }
+      "input": { "name": "console:alice", "agent": "", "born": 1766000000, "used": null, "hold": false, "browserContextId": "8f0a" },
+      "expect": { "name": "console:alice", "agent": "", "born": 1766000000, "used": 1766000000, "hold": false, "orderKey": 1766000000 }
     },
     {
       "id": "webauthn.options",
@@ -134,9 +134,9 @@
       "note": "credentialId and userHandle are STANDARD base64 (the url-safe spelling is what a naive implementation produces and what the browser refuses); privateKey is PKCS#8 DER; signCount is max(stored, floor) + 1.",
       "input": {
         "credentialIdB64": "AAECAwQFBgcICQoLDA0ODw==",
-        "rpId": "console.piercloud.net",
+        "rpId": "console.example.com",
         "privateKeyPkcs8B64": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg",
-        "userHandleB64": "bWVtZGlldDg=",
+        "userHandleB64": "YWxpY2U=",
         "discoverable": true,
         "signCountStored": 10,
         "signCountFloor": 100002
@@ -144,9 +144,9 @@
       "expect": {
         "credentialId": "AAECAwQFBgcICQoLDA0ODw==",
         "isResidentCredential": true,
-        "rpId": "console.piercloud.net",
+        "rpId": "console.example.com",
         "privateKey": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg",
-        "userHandle": "bWVtZGlldDg=",
+        "userHandle": "YWxpY2U=",
         "signCount": 100003
       }
     },

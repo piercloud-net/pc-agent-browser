@@ -1,28 +1,29 @@
 #!/usr/bin/env node
-// pc-browser driver — your agent's browser, inside the dev zone (pc-tenant #1788).
+// pc-browser driver — your agent's browser, inside the dev zone.
 //
 // This engine is DEVELOPED HERE (pc-agent-browser, issue #7) and vendored into
-// pc-tenant as a release; the slice's copy of this file is byte-identical to what
-// ships, and conformance/cases.json is what holds it.
+// the consumer as a release; the slice's copy of this file is byte-identical to
+// what ships, and conformance/cases.json is what holds it.
 //
 // This process runs in `dev-tools` as the zone's `agent` uid, inside the
-// memory-capped systemd scope pc-agentd starts it in, and it is the ONLY thing
+// memory-capped systemd scope the agent daemon starts it in, and it is the ONLY thing
 // that can drive the browser:
 //
 //   - Helium starts with --remote-debugging-pipe, so CDP is fds 3 and 4 between
 //     this process and the browser. There is no port, on loopback or anywhere;
 //     nothing else in the zone, and nothing on the slice root, can attach.
 //   - It speaks one narrow protocol on its own stdio (JSON lines), the stdio
-//     of pc-agentd's `incus exec`. The vocabulary is schema/ops.json and nothing
-//     else: navigate, snapshot, click, type, key, scroll, screenshot, screencast,
-//     mouse, status, start, back, context (a jar), forget, stop.
+//     of the agent daemon's `incus exec`. The vocabulary is schema/ops.json and
+//     nothing else: navigate, snapshot, click, type, key, scroll, screenshot,
+//     screencast, mouse, status, start, back, context (a jar), forget, stop.
 //     There is no evaluate verb: the agent never runs its own script in a page.
 //   - One tab. A page that opens a window is folded back into the one tab.
 //   - stdin closing is the end: the browser is closed and the process exits,
-//     so an idle stop in pc-agentd (it closes the exec) leaves nothing behind.
+//     so an idle stop in the agent daemon (it closes the exec) leaves nothing
+//     behind.
 //
-// No dependencies: node builtins only, run by the zone's pinned node
-// (/opt/bb-sdk/bin/node). Every line on stdout is one JSON object.
+// No dependencies: node builtins only, run by the zone's pinned node.
+// Every line on stdout is one JSON object.
 
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -72,7 +73,7 @@ function exitReason(stderr, exit) {
 /** An X authority file with one MIT-MAGIC-COOKIE-1 entry and a fresh cookie.
  *
  * WHY THE SCREEN NEEDS ONE (2026-12-23): the browser's tree, its profile and its CDP pipe
- * are private to uid 3000 on purpose (pc-tenant's browser-own-user decision, #4497: the
+ * are private to uid 3000 on purpose (the consumer's browser-own-user decision: the
  * agent's shell must not read the browser's sign-ins). A display server reachable by every
  * uid in the zone would put that back: any X client that can connect can read the screen's
  * pixels (XGetImage) and drive its input (XTEST), which is the browser's session. So the
@@ -123,7 +124,7 @@ function writeXauthority(file) {
  * focus: its core pointer is a device the page can really see (media queries answer it, X
  * has one whether or not a hand is on it) and the only window is the one on screen. The
  * compositors need a device to be created for them, which an unprivileged zone cannot do
- * (/dev/uinput is not there: pc-tenant's dev-zone restrictions).
+ * (/dev/uinput is not there: the dev zone's own restrictions).
  *
  * -displayfd is how the server says which display number it took, so there is no race and
  * no state: the number arrives on a pipe when the screen is ready. -terminate makes the
@@ -151,7 +152,7 @@ class Screen {
     if (this.child) await this.stopAndWait();
     if (!existsSync(XVFB)) {
       throw new Error(
-        `no X server at ${XVFB}: this launch shape runs the browser headed on a screen of its own, and the slice carries the server in the browser's tree (slice_browser's archive). PC_BROWSER_XVFB names it, and PC_BROWSER_DISPLAY=existing runs on the display this process was given instead.`,
+        `no X server at ${XVFB}: this launch shape runs the browser headed on a screen of its own, and the slice carries the server in the browser's tree (its role's archive). PC_BROWSER_XVFB names it, and PC_BROWSER_DISPLAY=existing runs on the display this process was given instead.`,
       );
     }
     const where = dirname(PROFILE);
@@ -808,7 +809,7 @@ class Browser {
   /** Open (or find again) one jar with one page in it. */
   async openContext({ name, agent, hold } = {}) {
     const wanted = String(name ?? "").trim();
-    if (wanted === "") throw new Error("context needs a name (the caller's own word, e.g. console:memdiet8)");
+    if (wanted === "") throw new Error("context needs a name (the caller's own word, e.g. console:alice)");
     await this.start();
     const rows = readLedger();
     const live = new Set(await this.browserContexts());
@@ -981,7 +982,7 @@ class Browser {
   /** Every navigation waiting for a load event that will now never come: a browser
    * that died under a page op is not going to fire Page.loadEventFired, and its
    * waiter would sit out the request's whole budget before answering "ok" about a
-   * browser that is gone. MEASURED (lane agent-browser-pier): an OOM-killed Helium
+   * browser that is gone. MEASURED: an OOM-killed Helium
    * under one navigate made the navigate answer in 25 075 ms; with this it is the
    * exit's own answer. */
   releaseLoadWaiters() {
@@ -1369,12 +1370,11 @@ async function handle(line, receivedAt = Date.now()) {
   }
 }
 
-// THE RUN, AND ONLY WHEN THIS FILE IS THE PROGRAM (pc-tenant lane
-// agent-browser-share, 2026-12-21). The shared contract's cases hold this driver's
-// vocabulary and its URL rule against pc-agent-browser's schema, and the honest way
-// to do that is to import THIS file and ask it -- not to keep a second list of op
-// names in a test, which is the copy that goes stale. So the module exports what the
-// cases need (OPS, checkUrl) and reads stdin only when node was pointed at it.
+// THE RUN, AND ONLY WHEN THIS FILE IS THE PROGRAM. The shared contract's cases hold
+// this driver's vocabulary and its URL rule against pc-agent-browser's schema, and the
+// honest way to do that is to import THIS file and ask it -- not to keep a second list
+// of op names in a test, which is the copy that goes stale. So the module exports what
+// the cases need (OPS, checkUrl) and reads stdin only when node was pointed at it.
 export function main() {
   // Nothing this driver or Helium creates is for everyone. In the shared folder the
   // setgid bit makes the group the agent's, so the agent reads those files; in the
@@ -1409,4 +1409,4 @@ export function main() {
 // repo: `node bin/pc-browser.mjs driver`) and the bundle's own footer
 // (tools/bundle.mjs, which the zone runs as `node <zone>/driver.mjs`). An import
 // from anywhere else gets the exports and no stdin reader, which is what a
-// conformance runner and pc-agentd's link test both do.
+// conformance runner and the agent daemon's link test both do.

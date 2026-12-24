@@ -3,7 +3,7 @@
 // only, no dependency tree, no build dependency either.
 //
 // Why a bundler at all: the rule is that a consumer vendors ONE file byte for byte
-// (pc-tenant's slice_browser role copies a single driver.mjs into the zone, and its
+// (the consumer's browser role copies a single driver.mjs into the zone, and its
 // pinned node predates nothing the sources use). The sources are TypeScript and are
 // run directly by node's type stripping in this repo; the artifact must be plain JS
 // that any node runs, so the types come off HERE, with node's own stripper
@@ -116,8 +116,8 @@ const header = [
   `// pc-browser ${version} -- the agent browser, one file, node builtins only.`,
   "//",
   "//   node pc-browser.mjs           the driver: the JSON-lines wire schema/ops.json",
-  "//                                 describes (ops/1) on stdin/stdout. What a slice's",
-  "//                                 pc-agentd speaks over a pipe, and what the laptop's",
+  "//                                 describes (ops/1) on stdin/stdout. What the slice's",
+  "//                                 agent daemon speaks over a pipe, and what the laptop's",
   "//                                 own session launches.",
   "//   node pc-browser.mjs subject   answer the shared contract's conformance cases",
   "//                                 about THIS build (nothing is launched).",

@@ -52,11 +52,11 @@ export function memoryCurrent() {
 
 /** The cgroup reading, for the log line of an op that was slow.
  *
- * WHY IT IS HERE (lane agent-browser-pier, 2026-12-22). pier's guest console carried
- * NO memory line at all -- no MemAvailable, no OOM, no memory.high -- so the only
- * place its browser's memory could have been read was this process's own stdout, and
- * on a 45 s silence it printed nothing. Now the slow op says what the scope was
- * charged with, which is also what the pid that froze was inside. */
+ * WHY IT IS HERE. One guest console carried NO memory line at all -- no MemAvailable,
+ * no OOM, no memory.high -- so the only place its browser's memory could have been
+ * read was this process's own stdout, and on a 45 s silence it printed nothing. Now
+ * the slow op says what the scope was charged with, which is also what the pid that
+ * froze was inside. */
 export function memoryNote() {
   const memory = memoryCurrent();
   if (!memory) return "";

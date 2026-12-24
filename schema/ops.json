@@ -1,6 +1,6 @@
 {
   "schema": "pc-agent-browser/ops/1",
-  "applies_to": "the slice's driver.mjs (producer) and pc-agentd's BrowserLink (consumer)",
+  "applies_to": "the slice's driver.mjs (producer) and the slice's agent daemon (consumer)",
   "transport": {
     "framing": "JSON lines on the driver's stdio",
     "request": { "id": "integer, echoed", "op": "string, one of ops", "args": "object, optional" },
@@ -59,9 +59,9 @@
     "stop": { "slice": "required", "args": {}, "result": ["running"] },
     "context": {
       "slice": "required",
-      "args": { "name": "string, the caller's vocabulary, e.g. console:memdiet8", "agent": "string, optional, whose jar", "hold": "boolean, optional" },
+      "args": { "name": "string, the caller's vocabulary, e.g. console:alice", "agent": "string, optional, whose jar", "hold": "boolean, optional" },
       "result": ["name", "browserContextId", "created", "url", "title", "contexts"],
-      "note": "see spec/contexts.md. Every page op takes an optional args.context and answers with the context it used; a name this browser never opened is a refusal, never somebody else's session. Reuse is by name and by a LIVE browser context (a row whose context died with the process is gone, not resurrected). 'planned' meant the contract was fixed before the code; the slice driver implements it as of pc-tenant day/agent-browser-share, and the consumer's conformance test refuses the day an op marked required is missing."
+      "note": "see spec/contexts.md. Every page op takes an optional args.context and answers with the context it used; a name this browser never opened is a refusal, never somebody else's session. Reuse is by name and by a LIVE browser context (a row whose context died with the process is gone, not resurrected). 'planned' meant the contract was fixed before the code; the slice driver implements it as of the port into this repo, and the consumer's conformance test refuses the day an op marked required is missing."
     },
     "passkey": {
       "slice": "planned",
