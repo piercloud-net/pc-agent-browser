@@ -41,6 +41,8 @@ import { out, log } from "./log.ts";
 import { checkUrl, frameUrlAllowed } from "./url.ts";
 import { MAX_CONTEXTS, CONTEXT_HEADROOM_MIB, nowSeconds, normaliseRow, selectDisposals, readLedger, writeLedger } from "./jars.ts";
 import { memoryGate, memoryCurrent, memoryNote } from "./memory.ts";
+import { giveHollowKey } from "./webauthn.ts";
+import { Downloads } from "./downloads.ts";
 
 // The deadline of the request being handled (set in handle(); Infinity when an
 // exported op is called directly by a contract case).
@@ -479,6 +481,8 @@ class Browser {
     // always had, and the one every op uses until a jar is asked for.
     this.pages = new Map();
     this.active = "";
+    // Files a page hands over (src/downloads.ts). Its calls are the browser's own, not a page's.
+    this.downloads = new Downloads((method, params) => (this.cdp ? this.cdp.send(method, params, undefined, 10000) : Promise.reject(new Error("the browser is not running"))));
   }
 
   async start() {
@@ -625,12 +629,13 @@ class Browser {
         }
       });
       cdp.listeners.add((message) => this.onEvent(message));
-      // DOWNLOADS STAY OFF IN THIS USER-SPLIT PR: turning them on is its own
-      // change with a size and count limit. When they do turn on they write only
-      // into SHARE and only through shareTarget/openShareFile (regular files
-      // only, no symlink following), because the agent can plant a symlink in
-      // SHARE that points into the profile.
-      await cdp.send("Browser.setDownloadBehavior", { behavior: "deny" }, undefined, left()).catch(() => undefined);
+      // Downloads go through this process, never straight into SHARE (src/downloads.ts). A browser
+      // that will not take that setting saves nothing at all.
+      this.downloads.reset();
+      await this.downloads.allow().catch(async (error) => {
+        log(`downloads stay off: ${error?.message ?? error}`);
+        await cdp.send("Browser.setDownloadBehavior", { behavior: "deny" }, undefined, left()).catch(() => undefined);
+      });
       await cdp.send("Target.setDiscoverTargets", { discover: true }, undefined, left());
       // The tab Helium opens by itself is not the one we drive (attaching to it
       // can leave Page.enable unanswered): open our own and close the rest.
@@ -649,6 +654,7 @@ class Browser {
       await this.page("Page.enable", {}, left());
       await this.page("Runtime.enable", {}, left());
       await this.page("Page.addScriptToEvaluateOnNewDocument", { source: ONE_TAB_JS }, left());
+      await giveHollowKey((method, params) => this.page(method, params, left())).catch((error) => log(`a page that asks for a passkey will wait: ${error?.message ?? error}`));
       if (!shown) {
         // THE HEADLESS SHAPE STATES ITS VIEWPORT, the headed one HAS it (2026-12-23). An override
         // in a browser with a window makes innerWidth/outerWidth disagree with a real window's
@@ -846,6 +852,8 @@ class Browser {
     await setup("Page.enable");
     await setup("Runtime.enable");
     await setup("Page.addScriptToEvaluateOnNewDocument", { source: ONE_TAB_JS });
+    await giveHollowKey((method, params = {}) => this.cdp.send(method, params, sessionId)).catch((error) => log(`a page that asks for a passkey will wait: ${error?.message ?? error}`));
+    await this.downloads.allow(String(browserContextId)).catch((error) => log(`downloads stay off in this jar: ${error?.message ?? error}`));
     if (!this.shown) {
       await setup("Emulation.setDeviceMetricsOverride", { width: WIDTH, height: HEIGHT, deviceScaleFactor: 1, mobile: false });
       await setup("Emulation.setFocusEmulationEnabled", { enabled: true });
@@ -862,6 +870,7 @@ class Browser {
 
   onEvent(message) {
     const { method, params, sessionId } = message;
+    if (this.downloads.onEvent(method, params)) return;
     if (method === "Target.targetCreated" && this.session && params.targetInfo.type === "page" && params.targetInfo.targetId !== this.targetId) {
       // A jar's own page is ours and stays. Any OTHER second page is the one-tab
       // rule's: close it, and open its address in the tab the agent and the person
@@ -1069,6 +1078,7 @@ async function settle(after) {
   // A click or a key may start a navigation: wait briefly for its load, never
   // for long, then report where the page is.
   await Promise.race([browser.waitLoad(4000), new Promise((resolve) => setTimeout(resolve, after))]);
+  await browser.downloads.brief(4000);
   await browser.refreshPage();
 }
 
@@ -1078,6 +1088,8 @@ function pageState(extra = {}) {
   const state = { url: browser.url, title: browser.title, sandbox: browser.sandbox, context: browser.active, ...extra };
   const dialog = browser.takeDialog();
   if (dialog) state.dialog = dialog;
+  const downloads = browser.downloads.take();
+  if (downloads.length > 0) state.downloads = downloads;
   return state;
 }
 
@@ -1157,6 +1169,7 @@ export const OPS = {
       // stopped binding is SEEN instead of inferred from an OOM elsewhere.
       memory: memory ? { ...memory, escaped: escapedChildren(), gate: memoryGate({ high: memory.high, current: memory.current, headroom: CONTEXT_HEADROOM_MIB * 1048576 }) } : null,
       contexts: await browser.ledgerView().catch(() => []),
+      downloads: browser.downloads.list(),
     };
   },
   async context(args) {
@@ -1185,12 +1198,14 @@ export const OPS = {
     try {
       await within(browser.start(), "starting the browser");
       const load = browser.waitLoad(left());
+      // An address that answers with a file loads no page: the download beginning is the answer.
+      const file = browser.downloads.next().then(() => browser.downloads.brief(4000));
       const answer = await browser.page("Page.navigate", { url: checked.url }, Math.min(NAV_TIMEOUT_MS, left()));
       // ERR_ABORTED is a navigation another one replaced (a click still landing,
       // a redirect the page made itself): wait for whatever loads, then say where
       // the page is. Every other error is the page's and is reported.
       if (answer.errorText && answer.errorText !== "net::ERR_ABORTED") throw new Error(answer.errorText);
-      await load;
+      await Promise.race([load, file]);
       await browser.refreshPage(Math.min(5000, left()));
       return pageState();
     } catch (error) {

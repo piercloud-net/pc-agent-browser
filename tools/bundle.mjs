@@ -29,6 +29,7 @@ const MODULES = [
   "src/memory.ts",
   "src/jars.ts",
   "src/share.ts",
+  "src/downloads.ts",
   "src/webauthn.ts",
   "src/ops.ts",
   "src/browser.ts",

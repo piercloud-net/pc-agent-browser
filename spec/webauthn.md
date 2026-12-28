@@ -7,6 +7,21 @@ A non-human agent signing in with a passkey. The laptop has done it since
 ceremony both obey; `conformance/cases.json` pins the option map and the
 credential encoding (`kind: "webauthn-options"`, `kind: "webauthn-credential"`).
 
+## A page that asks while there is no passkey: the hollow key
+
+Every page session starts with an authenticator that holds nothing (`HOLLOW_KEY`, `src/webauthn.ts`). Without it Chromium
+asks in a window of its own that no snapshot and no live view shows, and the page waits for ever. Measured 2026-12-28 with
+Helium 0.23.1.1 / Chrome 159 on a page of our own, and on Google's sign-in:
+
+| the page's session has | `get()` | make a passkey (kept on the device) | make a plain security key | the page is told it can hold passkeys |
+| --- | --- | --- | --- | --- |
+| nothing | waits | waits | waits | no |
+| an empty platform authenticator | refused at once | **made, and lost with the browser** | **made, and lost** | **yes** |
+| the hollow key | refused at once | refused at once | made with "someone was there" off, which a site must refuse | no |
+
+Google then offers "Enter your password" behind "Try another way", which did nothing before. The ceremony below removes the
+hollow key first and gives it back at the end.
+
 ## The ceremony, in order
 
 All of it happens **on the page's own CDP session** — never on the browser target:
