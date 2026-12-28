@@ -19,8 +19,12 @@ Helium 0.23.1.1 / Chrome 159 on a page of our own, and on Google's sign-in:
 | an empty platform authenticator | refused at once | **made, and lost with the browser** | **made, and lost** | **yes** |
 | the hollow key | refused at once | refused at once | made with "someone was there" off, which a site must refuse | no |
 
-Google then offers "Enter your password" behind "Try another way", which did nothing before. The ceremony below removes the
-hollow key first and gives it back at the end.
+Google then offers "Enter your password" behind "Try another way", which did nothing before.
+
+**It answers first.** With a real authenticator in the same page session the hollow key still ends every request with
+NotAllowedError (measured the same day: make, `get()` with and without a list). With the hollow key removed the same
+passkey signs, and it signs again after the hollow key was there and gone. So a ceremony removes the hollow key before
+step 1 and gives it back in its `finally`.
 
 ## The ceremony, in order
 
