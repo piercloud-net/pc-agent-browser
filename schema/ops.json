@@ -3,13 +3,15 @@
   "applies_to": "the slice's driver.mjs (producer) and the slice's agent daemon (consumer)",
   "transport": {
     "framing": "JSON lines on the driver's stdio",
+    "cdp": "{\"cdp\": <a CDP message>}, no id and no reply: what the second program says, only while the cdp op is on. It stands in no queue",
     "request": { "id": "integer, echoed", "op": "string, one of ops", "args": "object, optional" },
     "reply": { "id": "integer", "ok": "boolean", "result": "object when ok is true", "error": "string when ok is false" },
     "events": [
       { "event": "ready", "fields": ["pid"] },
       { "event": "page", "fields": ["url", "title"] },
       { "event": "frame", "fields": ["seq", "data", "width", "height", "url", "title"] },
-      { "event": "exit", "fields": ["code", "signal"] }
+      { "event": "exit", "fields": ["code", "signal"] },
+      { "event": "cdp", "fields": ["message"], "note": "only while the cdp op is on: what the browser says to the second program" }
     ],
     "refusals": {
       "unknown-op": "{\"ok\": false, \"error\": \"unknown op <name>\"}",
@@ -53,8 +55,9 @@
     "scroll": { "slice": "required", "args": { "x": "integer", "y": "integer", "dx": "integer", "dy": "integer" }, "result": ["url", "title"] },
     "mouse": { "slice": "required", "args": { "type": "click|mouseMoved|mousePressed|mouseReleased", "x": "integer", "y": "integer", "button": "left|right", "clickCount": "1|2" }, "result": ["url", "title"] },
     "insert": { "slice": "required", "args": { "text": "string" }, "result": ["url", "title"] },
-    "screenshot": { "slice": "required", "args": { "quality": "integer 20..90" }, "result": ["data", "mimeType", "width", "height"] },
+    "screenshot": { "slice": "required", "args": { "quality": "integer 20..90" }, "result": ["data", "mimeType", "width", "height"], "note": "a page that takes seconds for a frame is answered with the frame on the screen" },
     "screencast": { "slice": "required", "args": { "on": "boolean" }, "result": ["screencast", "running"] },
+    "cdp": { "slice": "required", "args": { "on": "boolean" }, "result": ["open", "running"], "note": "a second program in this browser, such as the engine of a live view (spec/launch.md): a browser-level CDP session of its own, over the cdp line and event. On again replaces the one before; off closes its tabs. It can read the profile's sign-ins, so the consumer keeps it from the agent" },
     "forget": { "slice": "required", "args": { "context": "string, optional" }, "result": ["forgotten"], "note": "no context: stop the browser and delete the whole profile -- every jar it held. With a context: dispose that jar alone." },
     "stop": { "slice": "required", "args": {}, "result": ["running"] },
     "context": {

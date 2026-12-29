@@ -181,6 +181,20 @@ a process of their own, and a second tab in the moment before the one-tab rule c
 The mark is not a lock. It tells an honest page who is there; what must not happen without the person needs
 the person's own sign-in or passkey.
 
+## A second program in the same browser
+
+A live view with tabs of its own needs more than the ops, and a second browser wouldn't have the sign-ins. So the
+`cdp` op gives one other program a browser-level CDP session, over the driver's own stdio (`src/second.ts`):
+
+* Neither sees the other's tabs, and the one-tab rule leaves the other's alone. Its tabs open in windows of their
+  own and carry the mark above, frames and popups too.
+* It can't change how downloads are kept, close the browser, or open an address the ops refuse.
+* When it goes, its tabs go.
+* It shares the profile, so it can read every sign-in in it. **Only the consumer's own program may hold it, never
+  an agent's.**
+* `--auto-accept-this-tab-capture` and `--auto-select-tab-capture-source-by-title=__pi_capture__` let it film a tab.
+  A page in the driver's tabs has no `getDisplayMedia`, so it can't use them.
+
 ## The rows that stay honest, and why
 
 * **`(pointer: fine)` is true only where the seat has a pointer.** On this shape it does. On a

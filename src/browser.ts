@@ -42,6 +42,7 @@ import { checkUrl, frameUrlAllowed } from "./url.ts";
 import { MAX_CONTEXTS, CONTEXT_HEADROOM_MIB, nowSeconds, normaliseRow, selectDisposals, readLedger, writeLedger } from "./jars.ts";
 import { memoryGate, memoryCurrent, memoryNote } from "./memory.ts";
 import { giveHollowKey } from "./webauthn.ts";
+import { SecondClient } from "./second.ts";
 import { Downloads } from "./downloads.ts";
 
 // The deadline of the request being handled (set in handle(); Infinity when an
@@ -305,6 +306,8 @@ class Cdp {
     this.pending = new Map();
     this.closed = null;
     this.listeners = new Set();
+    /** The live view's engine, when it has a session of its own (src/second.ts). */
+    this.second = null;
     let buffer = Buffer.alloc(0);
     read.on("data", (chunk) => {
       buffer = Buffer.concat([buffer, chunk]);
@@ -320,11 +323,13 @@ class Cdp {
           continue;
         }
         if (message.id !== undefined && this.pending.has(message.id)) {
-          const { resolve, reject } = this.pending.get(message.id);
+          const { resolve, reject, pass } = this.pending.get(message.id);
           this.pending.delete(message.id);
-          if (message.error) reject(new Error(message.error.message || "CDP error"));
+          if (pass) pass(message.error ? { error: message.error } : { result: message.result ?? {} });
+          else if (message.error) reject(new Error(message.error.message || "CDP error"));
           else resolve(message.result ?? {});
         } else if (message.method) {
+          if (this.second?.onEvent(message)) continue;
           for (const listener of this.listeners) listener(message);
         }
       }
@@ -358,9 +363,19 @@ class Cdp {
     });
   }
 
+  /** One call of the live view's engine: its answer goes back as it came, and it waits as long as the
+   * engine does. */
+  pass(method, params, sessionId, answer) {
+    if (this.closed) return answer({ error: { code: -32000, message: this.closed.message } });
+    const id = this.nextId++;
+    this.pending.set(id, { pass: answer });
+    this.write.write(`${JSON.stringify({ id, method, params, sessionId })}\0`);
+  }
+
   failAll(error) {
     if (!this.closed) this.closed = error;
-    for (const { reject } of this.pending.values()) reject(error);
+    this.second = null;
+    for (const { reject } of this.pending.values()) reject?.(error);
     this.pending.clear();
   }
 }
@@ -413,6 +428,8 @@ const FOCUS_JS = (ref, clear) => `(() => {
   return { ok: true };
 })()`;
 
+/** How long a picture may take before the frame on the screen is taken instead. */
+const CAPTURE_LATE_MS = 3000;
 const RECT_JS = (ref) => `(() => {
   const el = document.querySelector('[data-pc-ref="${Number(ref)}"]');
   if (!el) return { error: 'no element with ref ${Number(ref)} on this page: take a new snapshot' };
@@ -426,6 +443,7 @@ const RECT_JS = (ref) => `(() => {
 const ONE_TAB_JS = `(() => {
   document.addEventListener('click', (e) => { const a = e.target && e.target.closest && e.target.closest('a[target]'); if (a) a.target = '_self'; }, true);
   window.open = (url) => { if (url) location.href = url; return window; };
+  if (window.MediaDevices) MediaDevices.prototype.getDisplayMedia = () => Promise.reject(new DOMException('Permission denied', 'NotAllowedError'));
 })()`;
 
 // THE BROWSER SAYS WHOSE IT IS WITH A MARK, NOT WITH navigator.webdriver (2026-12-29). Chromium sets
@@ -465,6 +483,8 @@ class Browser {
     this.targetId = null;
     this.sandbox = null;
     this.screencast = false;
+    /** Who waits for the next frame, whether or not the live view is on (picture()). */
+    this.frameTakers = [];
     this.seq = 0;
     this.url = "about:blank";
     this.title = "";
@@ -558,6 +578,10 @@ class Browser {
     }
     args.push(
       "--remote-debugging-pipe",
+      // What the live view's engine captures its tabs with: the tab whose title carries its marker,
+      // without the question nobody could answer.
+      "--auto-accept-this-tab-capture",
+      "--auto-select-tab-capture-source-by-title=__pi_capture__",
       // With MARK_JS only, never alone.
       "--disable-blink-features=AutomationControlled",
       // A page rendered ahead of the click has no session of ours yet, so no mark.
@@ -757,6 +781,19 @@ class Browser {
       if (page.targetId === info.targetId) return true;
     }
     return this.jarPagesOpening.has(String(info.browserContextId ?? ""));
+  }
+
+  /** A page of this driver's, or one that such a page opened: the live view's engine never gets it. */
+  isOursOrFromOurs(info) {
+    return this.isOurs(info) || [...this.pages.values()].some((page) => page.targetId === info.openerId);
+  }
+
+  /** The live view's engine comes (or comes again) and goes. */
+  async second(on) {
+    await this.cdp?.second?.close();
+    if (!on) return;
+    await this.start();
+    await new SecondClient(this.cdp, (info) => info.type === "page" && this.isOursOrFromOurs(info), (message) => out({ event: "cdp", message })).open(opRemaining(10000));
   }
 
   page(method, params = {}, timeoutMs) {
@@ -992,6 +1029,8 @@ class Browser {
       // in it answered "Session with given id not found". A jar mid-open is a fact
       // this process knows and the event does not, so it is recorded before the call.
       if (this.jarPagesOpening.has(String(extra.browserContextId ?? ""))) return;
+      // A tab of the live view's engine, or one that its page opened.
+      if (this.cdp.second && !this.isOursOrFromOurs(extra)) return;
       this.cdp.send("Target.closeTarget", { targetId: extra.targetId }).catch(() => undefined);
       const checked = checkUrl(extra.url);
       if (checked.url && checked.url !== "about:blank") this.page("Page.navigate", { url: checked.url }).catch(() => undefined);
@@ -1032,6 +1071,8 @@ class Browser {
       this.page("Page.handleJavaScriptDialog", { accept: params.type === "alert" || params.type === "beforeunload" }).catch(() => undefined);
     } else if (method === "Page.screencastFrame") {
       this.page("Page.screencastFrameAck", { sessionId: params.sessionId }).catch(() => undefined);
+      for (const take of this.frameTakers.splice(0)) take(params.data);
+      if (!this.screencast) return;
       this.seq += 1;
       out({
         event: "frame",
@@ -1139,6 +1180,28 @@ class Browser {
     return { width, height };
   }
 
+  /** The page as a JPEG. A CAPTURE WAITS FOR NEW FRAMES, and a heavy 3D page without a GPU takes seconds
+   * for each (measured 2026-12-30: 800,000 triangles, 5 s a frame, no answer in 30 s). A screencast hands
+   * over the frame that is on the screen at once, so that is the answer when the capture is late. */
+  async picture(quality) {
+    const captured = this.page("Page.captureScreenshot", { format: "jpeg", quality });
+    captured.catch(() => undefined);
+    let timer;
+    const late = new Promise((resolve) => (timer = setTimeout(resolve, CAPTURE_LATE_MS)));
+    const shot = await Promise.race([captured, late]);
+    clearTimeout(timer);
+    if (shot) return shot.data;
+    const frame = new Promise((resolve) => this.frameTakers.push(resolve));
+    // One that runs has sent its last frame already: a new one starts with the frame on the screen.
+    await this.page("Page.stopScreencast", {}, 5000).catch(() => undefined);
+    await this.page("Page.startScreencast", { format: "jpeg", quality, maxWidth: WIDTH, maxHeight: HEIGHT, everyNthFrame: 1 }, 5000);
+    try {
+      return await Promise.race([frame, captured.then((late) => late.data)]);
+    } finally {
+      if (!this.screencast) this.page("Page.stopScreencast", {}, 5000).catch(() => undefined);
+    }
+  }
+
   async startScreencast() {
     // A screencast that is ALREADY running is this call's own outcome, not its
     // failure: Chromium answers "Screencast is already active" whenever a stop was
@@ -1150,11 +1213,11 @@ class Browser {
       });
     // Headless sends a frame only when something paints: send the current
     // view at once so a viewer that just arrived is not looking at nothing.
-    const shot = await this.page("Page.captureScreenshot", { format: "jpeg", quality: 60 }, 10000).catch(() => null);
-    if (shot) {
+    const data = await this.picture(60).catch(() => null);
+    if (data) {
       const view = await this.viewport();
       this.seq += 1;
-      out({ event: "frame", seq: this.seq, data: shot.data, width: view.width, height: view.height, url: this.url, title: this.title });
+      out({ event: "frame", seq: this.seq, data, width: view.width, height: view.height, url: this.url, title: this.title });
     }
   }
 
@@ -1402,9 +1465,9 @@ export const OPS = {
   },
   async screenshot({ quality = 70 } = {}) {
     await browser.start();
-    const shot = await browser.page("Page.captureScreenshot", { format: "jpeg", quality: Math.max(20, Math.min(90, Number(quality) || 70)) });
+    const data = await browser.picture(Math.max(20, Math.min(90, Number(quality) || 70)));
     const view = await browser.viewport();
-    return pageState({ data: shot.data, mimeType: "image/jpeg", width: view.width, height: view.height });
+    return pageState({ data, mimeType: "image/jpeg", width: view.width, height: view.height });
   },
   async screencast({ on }) {
     browser.screencast = Boolean(on);
@@ -1435,6 +1498,10 @@ export const OPS = {
     browser.url = "about:blank";
     browser.title = "";
     return { forgotten: true };
+  },
+  async cdp({ on }) {
+    await browser.second(Boolean(on));
+    return { open: Boolean(on), running: browser.cdp !== null };
   },
   async stop() {
     await browser.close();
@@ -1510,6 +1577,8 @@ export function main() {
   const lines = createInterface({ input: process.stdin });
   lines.on("line", (line) => {
     if (line.trim() === "") return;
+    // The engine's own words don't stand in the ops' line: a page op may take seconds.
+    if (line.startsWith('{"cdp":')) return void browser.cdp?.second?.take(JSON.parse(line).cdp);
     const receivedAt = Date.now();
     queue = queue.then(() => handle(line, receivedAt));
   });
