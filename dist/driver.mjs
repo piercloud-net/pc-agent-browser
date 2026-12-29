@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// pc-browser 0.1.5 -- the agent browser, one file, node builtins only.
+// pc-browser 0.1.6 -- the agent browser, one file, node builtins only.
 //
 //   node pc-browser.mjs           the driver: the JSON-lines wire schema/ops.json
 //                                 describes (ops/1) on stdin/stdout. What the slice's
@@ -1236,6 +1236,9 @@ const FOCUS_JS = (ref, clear) => `(() => {
   return { ok: true };
 })()`;
 
+/** How long a picture may take before the frame on the screen is taken instead. */
+const CAPTURE_LATE_MS = 3000;
+
 const RECT_JS = (ref) => `(() => {
   const el = document.querySelector('[data-pc-ref="${Number(ref)}"]');
   if (!el) return { error: 'no element with ref ${Number(ref)} on this page: take a new snapshot' };
@@ -1288,6 +1291,8 @@ class Browser {
     this.targetId = null;
     this.sandbox = null;
     this.screencast = false;
+    /** Who waits for the next frame, whether or not the live view is on (picture()). */
+    this.frameTakers = [];
     this.seq = 0;
     this.url = "about:blank";
     this.title = "";
@@ -1855,6 +1860,8 @@ class Browser {
       this.page("Page.handleJavaScriptDialog", { accept: params.type === "alert" || params.type === "beforeunload" }).catch(() => undefined);
     } else if (method === "Page.screencastFrame") {
       this.page("Page.screencastFrameAck", { sessionId: params.sessionId }).catch(() => undefined);
+      for (const take of this.frameTakers.splice(0)) take(params.data);
+      if (!this.screencast) return;
       this.seq += 1;
       out({
         event: "frame",
@@ -1962,6 +1969,28 @@ class Browser {
     return { width, height };
   }
 
+  /** The page as a JPEG. A CAPTURE WAITS FOR NEW FRAMES, and a heavy 3D page without a GPU takes seconds
+   * for each (measured 2026-12-30: 800,000 triangles, 5 s a frame, no answer in 30 s). A screencast hands
+   * over the frame that is on the screen at once, so that is the answer when the capture is late, and late says so. */
+  async picture(quality) {
+    const captured = this.page("Page.captureScreenshot", { format: "jpeg", quality });
+    captured.catch(() => undefined);
+    let timer;
+    const late = new Promise((resolve) => (timer = setTimeout(resolve, CAPTURE_LATE_MS)));
+    const shot = await Promise.race([captured, late]);
+    clearTimeout(timer);
+    if (shot) return { data: shot.data, late: false };
+    const frame = new Promise((resolve) => this.frameTakers.push(resolve));
+    // One that runs has sent its last frame already: a new one starts with the frame on the screen.
+    await this.page("Page.stopScreencast", {}, 5000).catch(() => undefined);
+    await this.page("Page.startScreencast", { format: "jpeg", quality, maxWidth: WIDTH, maxHeight: HEIGHT, everyNthFrame: 1 }, 5000);
+    try {
+      return await Promise.race([frame.then((data) => ({ data, late: true })), captured.then(({ data }) => ({ data, late: false }))]);
+    } finally {
+      if (!this.screencast) this.page("Page.stopScreencast", {}, 5000).catch(() => undefined);
+    }
+  }
+
   async startScreencast() {
     // A screencast that is ALREADY running is this call's own outcome, not its
     // failure: Chromium answers "Screencast is already active" whenever a stop was
@@ -1973,11 +2002,11 @@ class Browser {
       });
     // Headless sends a frame only when something paints: send the current
     // view at once so a viewer that just arrived is not looking at nothing.
-    const shot = await this.page("Page.captureScreenshot", { format: "jpeg", quality: 60 }, 10000).catch(() => null);
-    if (shot) {
+    const { data } = await this.picture(60).catch(() => ({ data: null }));
+    if (data) {
       const view = await this.viewport();
       this.seq += 1;
-      out({ event: "frame", seq: this.seq, data: shot.data, width: view.width, height: view.height, url: this.url, title: this.title });
+      out({ event: "frame", seq: this.seq, data, width: view.width, height: view.height, url: this.url, title: this.title });
     }
   }
 
@@ -2225,9 +2254,9 @@ export const OPS = {
   },
   async screenshot({ quality = 70 } = {}) {
     await browser.start();
-    const shot = await browser.page("Page.captureScreenshot", { format: "jpeg", quality: Math.max(20, Math.min(90, Number(quality) || 70)) });
+    const { data, late } = await browser.picture(Math.max(20, Math.min(90, Number(quality) || 70)));
     const view = await browser.viewport();
-    return pageState({ data: shot.data, mimeType: "image/jpeg", width: view.width, height: view.height });
+    return pageState({ data, mimeType: "image/jpeg", width: view.width, height: view.height, late });
   },
   async screencast({ on }) {
     browser.screencast = Boolean(on);

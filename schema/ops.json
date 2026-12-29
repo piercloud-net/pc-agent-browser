@@ -53,7 +53,7 @@
     "scroll": { "slice": "required", "args": { "x": "integer", "y": "integer", "dx": "integer", "dy": "integer" }, "result": ["url", "title"] },
     "mouse": { "slice": "required", "args": { "type": "click|mouseMoved|mousePressed|mouseReleased", "x": "integer", "y": "integer", "button": "left|right", "clickCount": "1|2" }, "result": ["url", "title"] },
     "insert": { "slice": "required", "args": { "text": "string" }, "result": ["url", "title"] },
-    "screenshot": { "slice": "required", "args": { "quality": "integer 20..90" }, "result": ["data", "mimeType", "width", "height"] },
+    "screenshot": { "slice": "required", "args": { "quality": "integer 20..90" }, "result": ["data", "mimeType", "width", "height", "late"], "note": "late is true when the page takes seconds for a frame: the picture is the last one it drew, not a new one" },
     "screencast": { "slice": "required", "args": { "on": "boolean" }, "result": ["screencast", "running"] },
     "forget": { "slice": "required", "args": { "context": "string, optional" }, "result": ["forgotten"], "note": "no context: stop the browser and delete the whole profile -- every jar it held. With a context: dispose that jar alone." },
     "stop": { "slice": "required", "args": {}, "result": ["running"] },
