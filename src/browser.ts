@@ -415,6 +415,8 @@ const FOCUS_JS = (ref, clear) => `(() => {
 
 /** How long a picture may take before the frame on the screen is taken instead. */
 const CAPTURE_LATE_MS = 3000;
+/** The JPEG quality of the live view. */
+const LIVE_QUALITY = 60;
 
 const RECT_JS = (ref) => `(() => {
   const el = document.querySelector('[data-pc-ref="${Number(ref)}"]');
@@ -1037,7 +1039,7 @@ class Browser {
       this.page("Page.handleJavaScriptDialog", { accept: params.type === "alert" || params.type === "beforeunload" }).catch(() => undefined);
     } else if (method === "Page.screencastFrame") {
       this.page("Page.screencastFrameAck", { sessionId: params.sessionId }).catch(() => undefined);
-      for (const take of this.frameTakers.splice(0)) take(params.data);
+      for (const taker of this.frameTakers) if (taker.sessionId === sessionId) taker.take(params.data);
       if (!this.screencast) return;
       this.seq += 1;
       out({
@@ -1157,15 +1159,28 @@ class Browser {
     const shot = await Promise.race([captured, late]);
     clearTimeout(timer);
     if (shot) return { data: shot.data, late: false };
-    const frame = new Promise((resolve) => this.frameTakers.push(resolve));
-    // One that runs has sent its last frame already: a new one starts with the frame on the screen.
-    await this.page("Page.stopScreencast", {}, 5000).catch(() => undefined);
-    await this.page("Page.startScreencast", { format: "jpeg", quality, maxWidth: WIDTH, maxHeight: HEIGHT, everyNthFrame: 1 }, 5000);
+    // Only this page's frame will do: another jar's page may still have one on its way.
+    let taker;
+    const frame = new Promise((resolve) => this.frameTakers.push((taker = { sessionId: this.session, take: resolve })));
     try {
+      // One that runs has sent its last frame already: a new one starts with the frame on the screen.
+      await this.page("Page.stopScreencast", {}, 5000).catch(() => undefined);
+      // Without it the capture may still answer.
+      await this.cast(quality, 5000).catch(() => undefined);
       return await Promise.race([frame.then((data) => ({ data, late: true })), captured.then(({ data }) => ({ data, late: false }))]);
     } finally {
-      if (!this.screencast) this.page("Page.stopScreencast", {}, 5000).catch(() => undefined);
+      this.frameTakers = this.frameTakers.filter((other) => other !== taker);
+      // The live view goes on at its own quality; nobody waits for that.
+      this.page("Page.stopScreencast", {}, 5000)
+        .catch(() => undefined)
+        .then(() => (this.screencast ? this.cast(LIVE_QUALITY, 5000) : undefined))
+        .catch((error) => log(`the live view did not start again after a screenshot: ${error?.message ?? error}`));
     }
+  }
+
+  /** The page's frames as they are drawn. */
+  cast(quality, timeoutMs) {
+    return this.page("Page.startScreencast", { format: "jpeg", quality, maxWidth: WIDTH, maxHeight: HEIGHT, everyNthFrame: 1 }, timeoutMs);
   }
 
   async startScreencast() {
@@ -1173,13 +1188,12 @@ class Browser {
     // failure: Chromium answers "Screencast is already active" whenever a stop was
     // lost (a killed link, an op cut by its budget), and failing the poll for that
     // would leave the panel with no status at all while the browser was fine.
-    await this.page("Page.startScreencast", { format: "jpeg", quality: 60, maxWidth: WIDTH, maxHeight: HEIGHT, everyNthFrame: 1 }, 10000)
-      .catch((error) => {
-        if (!/already active/i.test(String(error?.message ?? error))) throw error;
-      });
+    await this.cast(LIVE_QUALITY, 10000).catch((error) => {
+      if (!/already active/i.test(String(error?.message ?? error))) throw error;
+    });
     // Headless sends a frame only when something paints: send the current
     // view at once so a viewer that just arrived is not looking at nothing.
-    const { data } = await this.picture(60).catch(() => ({ data: null }));
+    const { data } = await this.picture(LIVE_QUALITY).catch(() => ({ data: null }));
     if (data) {
       const view = await this.viewport();
       this.seq += 1;
