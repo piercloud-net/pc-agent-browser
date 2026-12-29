@@ -96,7 +96,7 @@ its `--setenv` block and its archive):
   too, where the agent can read it, so whoever offers a person that must say so.
 * `PC_BROWSER_DOWNLOAD_MAX_FILES` (50), `PC_BROWSER_DOWNLOAD_MAX_MIB` (2048), `PC_BROWSER_DOWNLOAD_RESERVE_MIB` (2048)
   (optional) — how many files and how much `PC_BROWSER_SHARE` may hold, and the disk space that stays free.
-* `PC_BROWSER_DOWNLOAD_STALL_S` (60, optional) — a download of which nothing arrives for that long is given up.
+* `PC_BROWSER_DOWNLOAD_STALL_S` (60, optional) — a download of which less than 64 KiB arrives in that time is given up.
 * `PC_BROWSER_XKB_DIR` (optional) — the keymap data, when it is not at the server's
   `<prefix>/share/X11/xkb`.
 * `PC_BROWSER_SCREEN_WIDTH` / `PC_BROWSER_SCREEN_HEIGHT` (optional) — the screen's size; the

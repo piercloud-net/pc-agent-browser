@@ -40,6 +40,7 @@ const send = async (method, params) => {
   return {};
 };
 const downloads = new Downloads(send, () => ["ctx-a", "ctx-b"]);
+downloads.reset();
 await downloads.allow();
 const tick = (ms = 30) => new Promise((resolve) => setTimeout(resolve, ms));
 const begin = (guid, name, jar, context) => {
@@ -92,9 +93,27 @@ started = Date.now();
 await downloads.brief(200, "a");
 await downloads.brief(200, "b");
 assert.ok(Date.now() - started < 100, "every answer waits for a download that stands still");
-await tick(1900);
-assert.match(downloads.take("a")[0].why, /nothing of it arrived for 1 seconds/);
+assert.equal(downloads.waiters.length, 0, "whoever stopped waiting is still on the list");
+progress("g4", "inProgress", 2, 1048576);
+await tick(3100);
+assert.match(downloads.take("a")[0].why, /less than 64 KiB of it arrived in 1 seconds/);
 assert.equal(where.has("g4"), false);
+
+// One the browser never spoke of (its frame was gone), and one that ends after it was given up: stopped
+// and taken away, while a running one beside them stays.
+begin("g7", "still-here.txt", "a", "ctx-a");
+for (const name of ["g7.crdownload", "g8.crdownload", "g3"]) writeFileSync(join(downloads.incoming, name), "x");
+where.set("g8", "ctx-b");
+downloads.sweep();
+assert.equal(readdirSync(downloads.incoming).length, 3, "a file may be a moment ahead of its event");
+downloads.sweep();
+await tick();
+assert.deepEqual(readdirSync(downloads.incoming), ["g7.crdownload"]);
+assert.equal(where.has("g8"), false);
+rmSync(join(downloads.incoming, "g7.crdownload"));
+await downloads.stop("g7");
+progress("g7", "canceled", 0, 0);
+downloads.take("a");
 
 // A full folder, and a jar that closes.
 writeFileSync(join(share, "five"), "");

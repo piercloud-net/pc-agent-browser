@@ -397,14 +397,16 @@ export function openShareFile(name, flags = fsConstants.O_RDONLY, mode = 0o660, 
 //
 // The limits are about the machine's disk: SHARE holds at most DOWNLOAD_MAX_FILES files and
 // DOWNLOAD_MAX_MIB together (deleting files there makes room again), and DOWNLOAD_RESERVE_MIB stays
-// free. A size the site did not announce is checked while it arrives, and a file that stops arriving
-// gives its place back.
+// free. A size the site did not announce is checked while it arrives, a file that stops arriving gives
+// its place back, and one the browser never spoke of is stopped where it is found (sweep).
 //
 // A file belongs to the jar whose page handed it over, and only that jar's answers name it.
 
 const MIB = 1048576;
 /** How many finished downloads are remembered for the next answer. */
 const TOLD_MAX = 20;
+/** What must arrive of a file in DOWNLOAD_STALL_S for it to go on: a byte now and then keeps no place. */
+const PACE_BYTES = 65536;
 
 /** A site's file name as one plain name: no path, no character that ends a line, hides or turns the
  * text around it, no leading dot, and short enough for any filesystem with its ending kept. A site may
@@ -450,13 +452,14 @@ export function hostOf(url) {
 }
 
 /** `jar` is the name of the jar whose page handed it over ("" is the profile's own tab), null when the
- * browser did not say. `moved` is when bytes last arrived; `waited` that an answer has already waited. */
+ * browser did not say. `moved` is when it last got PACE_BYTES further, and `paced` how far that was; `waited` that an answer has already waited. */
 
 export class Downloads {
   incoming = join(PROFILE, "incoming-files");
   all = new Map                  ();
   waiters                                              = [];
   watch;
+  strangers = new Set        ();
   send;
   jars;
 
@@ -481,6 +484,13 @@ export class Downloads {
 
   /** A new browser: what an earlier one left half saved is gone. */
   reset() {
+    clearInterval(this.watch);
+    this.strangers.clear();
+    this.watch = setInterval(() => {
+      this.giveUpStalled();
+      this.sweep();
+    }, 2000);
+    this.watch.unref();
     rmSync(this.incoming, { recursive: true, force: true });
     for (const one of this.all.values()) if (one.state === "running") this.end(one, "failed", "the browser stopped before it was whole");
   }
@@ -520,12 +530,11 @@ export class Downloads {
 
   onEvent(method, params, jar                = null) {
     if (method === "Browser.downloadWillBegin") {
-      const one           = { guid: String(params.guid), name: safeName(params.suggestedFilename), from: hostOf(params.url), jar, state: "running", received: 0, total: 0, told: false, moved: Date.now(), copying: false, waited: false };
+      const one           = { guid: String(params.guid), name: safeName(params.suggestedFilename), from: hostOf(params.url), jar, state: "running", received: 0, total: 0, told: false, moved: Date.now(), paced: 0, copying: false, waited: false };
       this.all.set(one.guid, one);
       const why = this.refusal(one);
       if (why !== "") this.cancel(one, why);
       this.wake(one);
-      this.watchStalled();
       return true;
     }
     if (method !== "Browser.downloadProgress") return false;
@@ -536,8 +545,11 @@ export class Downloads {
       if (params.state === "inProgress") void this.stop(String(params.guid));
       return true;
     }
-    if ((Number(params.receivedBytes) || 0) > one.received) one.moved = Date.now();
     one.received = Number(params.receivedBytes) || 0;
+    if (one.received >= one.paced + PACE_BYTES) {
+      one.paced = one.received;
+      one.moved = Date.now();
+    }
     one.total = Number(params.totalBytes) || 0;
     if (params.state === "canceled") {
       this.drop(one);
@@ -563,19 +575,34 @@ export class Downloads {
     if (answers.every((answer) => answer.status === "rejected")) log(`a download was not stopped: ${(answers[0]                         ).reason?.message ?? "no answer"}`);
   }
 
-  /** A file of which nothing has arrived for DOWNLOAD_STALL_S gives its place back. */
-  watchStalled() {
-    if (this.watch) return;
-    this.watch = setInterval(() => {
-      const running = [...this.all.values()].filter((one) => one.state === "running");
-      for (const one of running) {
-        if (!one.copying && Date.now() - one.moved > DOWNLOAD_STALL_S * 1000) this.cancel(one, `nothing of it arrived for ${DOWNLOAD_STALL_S} seconds`);
-      }
-      if (running.length > 0) return;
-      clearInterval(this.watch);
-      this.watch = undefined;
-    }, Math.min(5000, DOWNLOAD_STALL_S * 500));
-    this.watch.unref();
+  /** A file that stands still, or nearly, gives its place back. */
+  giveUpStalled() {
+    for (const one of [...this.all.values()]) {
+      if (one.state !== "running" || one.copying || Date.now() - one.moved <= DOWNLOAD_STALL_S * 1000) continue;
+      this.cancel(one, `less than ${PACE_BYTES / 1024} KiB of it arrived in ${DOWNLOAD_STALL_S} seconds`);
+    }
+  }
+
+  /** The browser says nothing of a download whose frame is gone when its answer comes, and saves it all
+   * the same. So whatever lies in the browser's own folder and is no running download is stopped and
+   * taken away. It must be there twice: a file may be a moment ahead of its event. */
+  sweep() {
+    let names           = [];
+    try {
+      names = readdirSync(this.incoming);
+    } catch {
+      // no browser has saved anything yet
+    }
+    const strangers = names.filter((name) => this.all.get(name.replace(/\.crdownload$/, ""))?.state !== "running");
+    for (const name of strangers) {
+      if (!this.strangers.has(name)) continue;
+      const guid = name.replace(/\.crdownload$/, "");
+      if (!this.all.has(guid)) log("a download the browser did not speak of was stopped");
+      const away = () => rmSync(join(this.incoming, name), { recursive: true, force: true });
+      away();
+      void this.stop(guid).then(away);
+    }
+    this.strangers = new Set(strangers);
   }
 
   /** A jar that was closed: its files stop, and nobody is left to be told of them. */
@@ -640,9 +667,13 @@ export class Downloads {
     for (const waiter of waiters) if (this.concerns(one, waiter.jar)) waiter.resolve();
   }
 
-  /** The next thing that happens to a download of this jar: one begins, or one ends. */
-  next(jar        )                {
-    return new Promise((resolve) => this.waiters.push({ jar, resolve }));
+  /** The next thing that happens to a download of this jar: one begins, or one ends. Whoever stops
+   * waiting before that calls `leave`. */
+  next(jar        )                                             {
+    const waiter = { jar, resolve: () => {} };
+    const news = new Promise      ((resolve) => (waiter.resolve = resolve));
+    this.waiters.push(waiter);
+    return { news, leave: () => void (this.waiters = this.waiters.filter((one) => one !== waiter)) };
   }
 
   /** Most files are whole in a moment: wait for this jar's running ones, never longer than ms, and for
@@ -651,9 +682,11 @@ export class Downloads {
     const until = Date.now() + ms;
     const running = () => [...this.all.values()].filter((one) => one.state === "running" && !one.waited && this.concerns(one, jar));
     while (running().length > 0 && Date.now() < until) {
+      const next = this.next(jar);
       let timer;
-      await Promise.race([this.next(jar), new Promise((resolve) => (timer = setTimeout(resolve, until - Date.now())))]);
+      await Promise.race([next.news, new Promise((resolve) => (timer = setTimeout(resolve, until - Date.now())))]);
       clearTimeout(timer);
+      next.leave();
     }
     for (const one of running()) one.waited = true;
   }
@@ -1729,6 +1762,8 @@ class Browser {
       this.sessionJars.set(params.sessionId, jar);
     } else if (method === "Target.detachedFromTarget") {
       this.sessionJars.delete(params.sessionId);
+    } else if (method === "Page.frameDetached" && params.reason === "remove") {
+      this.frameJars.delete(params.frameId);
     } else if (method === "Page.frameAttached" || method === "Page.frameNavigated") {
       frame = params.frameId ?? params.frame.id;
       jar = this.sessionJars.get(sessionId);
@@ -1736,8 +1771,14 @@ class Browser {
     if (frame === "" || jar === undefined) return;
     this.frameJars.delete(frame);
     this.frameJars.set(frame, jar);
-    // A page may make frames without end; the oldest are forgotten.
-    if (this.frameJars.size > 5000) this.frameJars.delete(this.frameJars.keys().next().value);
+    // A page may make frames without end: the oldest are forgotten, and never a jar's own page.
+    if (this.frameJars.size <= 5000) return;
+    const tabs = new Set([...this.pages.values()].map((page) => page.targetId));
+    for (const oldest of this.frameJars.keys()) {
+      if (tabs.has(oldest)) continue;
+      this.frameJars.delete(oldest);
+      break;
+    }
   }
 
   onEvent(message) {
@@ -2072,11 +2113,13 @@ export const OPS = {
       });
       return Promise.race([promise, expiry]).finally(() => clearTimeout(timer));
     };
+    let download;
     try {
       await within(browser.start(), "starting the browser");
       const load = browser.waitLoad(left());
       // An address that answers with a file loads no page: the download beginning is the answer.
-      const file = browser.downloads.next(browser.active).then(() => browser.downloads.brief(4000, browser.active));
+      download = browser.downloads.next(browser.active);
+      const file = download.news.then(() => browser.downloads.brief(4000, browser.active));
       const answer = await browser.page("Page.navigate", { url: checked.url }, Math.min(NAV_TIMEOUT_MS, left()));
       // ERR_ABORTED is a navigation another one replaced (a click still landing,
       // a redirect the page made itself): wait for whatever loads, then say where
@@ -2092,6 +2135,8 @@ export const OPS = {
       // carries it: "Page.navigate timed out (Helium said: ...)" names the cause.
       const said = tail !== "" && !detail.includes(tail) ? ` (Helium said: ${tail})` : "";
       throw new Error(`could not open ${checked.url}: ${detail}${said}`);
+    } finally {
+      download?.leave();
     }
   },
   async back() {

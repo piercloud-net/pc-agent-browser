@@ -950,6 +950,8 @@ class Browser {
       this.sessionJars.set(params.sessionId, jar);
     } else if (method === "Target.detachedFromTarget") {
       this.sessionJars.delete(params.sessionId);
+    } else if (method === "Page.frameDetached" && params.reason === "remove") {
+      this.frameJars.delete(params.frameId);
     } else if (method === "Page.frameAttached" || method === "Page.frameNavigated") {
       frame = params.frameId ?? params.frame.id;
       jar = this.sessionJars.get(sessionId);
@@ -957,8 +959,14 @@ class Browser {
     if (frame === "" || jar === undefined) return;
     this.frameJars.delete(frame);
     this.frameJars.set(frame, jar);
-    // A page may make frames without end; the oldest are forgotten.
-    if (this.frameJars.size > 5000) this.frameJars.delete(this.frameJars.keys().next().value);
+    // A page may make frames without end: the oldest are forgotten, and never a jar's own page.
+    if (this.frameJars.size <= 5000) return;
+    const tabs = new Set([...this.pages.values()].map((page) => page.targetId));
+    for (const oldest of this.frameJars.keys()) {
+      if (tabs.has(oldest)) continue;
+      this.frameJars.delete(oldest);
+      break;
+    }
   }
 
   onEvent(message) {
@@ -1293,11 +1301,13 @@ export const OPS = {
       });
       return Promise.race([promise, expiry]).finally(() => clearTimeout(timer));
     };
+    let download;
     try {
       await within(browser.start(), "starting the browser");
       const load = browser.waitLoad(left());
       // An address that answers with a file loads no page: the download beginning is the answer.
-      const file = browser.downloads.next(browser.active).then(() => browser.downloads.brief(4000, browser.active));
+      download = browser.downloads.next(browser.active);
+      const file = download.news.then(() => browser.downloads.brief(4000, browser.active));
       const answer = await browser.page("Page.navigate", { url: checked.url }, Math.min(NAV_TIMEOUT_MS, left()));
       // ERR_ABORTED is a navigation another one replaced (a click still landing,
       // a redirect the page made itself): wait for whatever loads, then say where
@@ -1313,6 +1323,8 @@ export const OPS = {
       // carries it: "Page.navigate timed out (Helium said: ...)" names the cause.
       const said = tail !== "" && !detail.includes(tail) ? ` (Helium said: ${tail})` : "";
       throw new Error(`could not open ${checked.url}: ${detail}${said}`);
+    } finally {
+      download?.leave();
     }
   },
   async back() {
