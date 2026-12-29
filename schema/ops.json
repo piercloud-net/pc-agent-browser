@@ -36,8 +36,9 @@
     },
     "navigate": {
       "slice": "required",
-      "args": { "url": "string, http or https (a bare host is read as https); about:blank only from about:" },
-      "result": ["url", "title", "sandbox", "dialog"],
+      "args": { "url": "string, http or https (a bare host is read as https); about:blank only from about:", "restart": "boolean, optional: a fresh browser first" },
+      "result": ["url", "title", "sandbox", "dialog", "restarted"],
+      "note": "restarted is there when the page opened in a fresh browser: {why: asked | graphics (the graphics process died) | no-picture (a screenshot got none), closed: the pages that were open, {context, url}}. The profile's sign-ins stay, a jar's go with it",
       "refuses": "file:, chrome:, devtools:, view-source:, javascript:, data: -- the browser is for the web, not for the zone's files or the browser's internals"
     },
     "back": { "slice": "required", "args": {}, "result": ["url", "title"] },
@@ -53,7 +54,7 @@
     "scroll": { "slice": "required", "args": { "x": "integer", "y": "integer", "dx": "integer", "dy": "integer" }, "result": ["url", "title"] },
     "mouse": { "slice": "required", "args": { "type": "click|mouseMoved|mousePressed|mouseReleased", "x": "integer", "y": "integer", "button": "left|right", "clickCount": "1|2" }, "result": ["url", "title"] },
     "insert": { "slice": "required", "args": { "text": "string" }, "result": ["url", "title"] },
-    "screenshot": { "slice": "required", "args": { "quality": "integer 20..90" }, "result": ["data", "mimeType", "width", "height", "late"], "note": "late is true when the page takes seconds for a frame: the picture is the last one it drew, not a new one" },
+    "screenshot": { "slice": "required", "args": { "quality": "integer 20..90" }, "result": ["data", "mimeType", "width", "height", "late", "broken"], "note": "late is true when the page takes seconds for a frame: the picture is the last one it drew, not a new one. broken is there when the graphics process died since the browser started (graphics): 3D parts may be blank, and the next navigate gets a fresh browser" },
     "screencast": { "slice": "required", "args": { "on": "boolean" }, "result": ["screencast", "running"] },
     "forget": { "slice": "required", "args": { "context": "string, optional" }, "result": ["forgotten"], "note": "no context: stop the browser and delete the whole profile -- every jar it held. With a context: dispose that jar alone." },
     "stop": { "slice": "required", "args": {}, "result": ["running"] },

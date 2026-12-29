@@ -415,6 +415,8 @@ const FOCUS_JS = (ref, clear) => `(() => {
 
 /** How long a picture may take before the frame on the screen is taken instead. */
 const CAPTURE_LATE_MS = 3000;
+/** No picture at all by then means the graphics hang: the frame on the screen comes at once from a page that still draws. */
+const NO_PICTURE_MS = 15_000;
 /** The JPEG quality of the live view. */
 const LIVE_QUALITY = 60;
 
@@ -482,6 +484,9 @@ class Browser {
     // starts, when the shape is "screen". null means the browser is on the display it was
     // given, or headless.
     this.screen = new Screen();
+    /** The graphics process this browser started with, and whether it still gives pictures (broken()). */
+    this.graphics = null;
+    this.blind = false;
     // What a page would see: "the browser has a display" is a fact the ops report and the
     // activation below depends on.
     this.shown = false;
@@ -639,6 +644,8 @@ class Browser {
       this.sandbox = sandbox;
       this.targetId = null;
       this.session = null;
+      this.graphics = null;
+      this.blind = false;
       this.stderrTail = stderr;
       exited.then((exit) => {
         const reason = exitReason(stderr, exit);
@@ -1178,6 +1185,36 @@ class Browser {
     }
   }
 
+  /** The graphics process's pid, or null when there is none (or the browser does not say). */
+  async graphicsPid() {
+    const { processInfo } = await this.cdp.send("SystemInfo.getProcessInfo", {}, undefined, opRemaining(2000));
+    return processInfo.find(({ type }) => type === "GPU")?.id ?? null;
+  }
+
+  /** Why this browser is not worth another page, or "". A heavy 3D page can take the graphics process down, and
+   * pages opened after that draw nothing or take 25 s for everything (measured on a piercloud, 2026-12-29). */
+  async broken() {
+    if (!this.cdp) return "";
+    if (this.blind) return "no-picture";
+    const now = await this.graphicsPid().catch(() => undefined);
+    if (now === undefined) return "";
+    this.graphics ??= now;
+    return this.graphics === now ? "" : "graphics";
+  }
+
+  /** A fresh browser on the same profile. It says what was open, because more than one chat may use this browser:
+   * the profile's sign-ins stay, a jar's go with it. */
+  async restart(why) {
+    const closed = [...this.pages.values()]
+      .map(({ name, url }) => ({ context: name, url: name === this.active ? this.url : url }))
+      .filter(({ context, url }) => context !== "" || url !== "about:blank");
+    log(`a fresh browser (${why})`);
+    await this.close();
+    await this.start();
+    if (this.screencast) this.cast(LIVE_QUALITY, 5000).catch((error) => log(`the live view did not start in the fresh browser: ${error?.message ?? error}`));
+    return { why, closed };
+  }
+
   /** The page's frames as they are drawn. */
   cast(quality, timeoutMs) {
     return this.page("Page.startScreencast", { format: "jpeg", quality, maxWidth: WIDTH, maxHeight: HEIGHT, everyNthFrame: 1 }, timeoutMs);
@@ -1329,7 +1366,7 @@ export const OPS = {
     await browser.start();
     return OPS.status();
   },
-  async navigate({ url }) {
+  async navigate({ url, restart, context }) {
     const checked = checkUrl(url);
     if (checked.error) throw new Error(checked.error);
     const deadline = opDeadline === Infinity ? Date.now() + OP_DEADLINE_MS : opDeadline;
@@ -1345,7 +1382,14 @@ export const OPS = {
       return Promise.race([promise, expiry]).finally(() => clearTimeout(timer));
     };
     let download;
+    let restarted;
     try {
+      const why = restart === true && browser.cdp ? "asked" : await browser.broken();
+      if (why) {
+        restarted = await within(browser.restart(why), "starting a fresh browser");
+        // The jar this call is for went with the old browser.
+        if (String(context ?? "").trim() !== "") await within(browser.openContext({ name: context }), "opening the jar again");
+      }
       await within(browser.start(), "starting the browser");
       const load = browser.waitLoad(left());
       // An address that answers with a file loads no page: the download beginning is the answer.
@@ -1358,7 +1402,8 @@ export const OPS = {
       if (answer.errorText && answer.errorText !== "net::ERR_ABORTED") throw new Error(answer.errorText);
       await Promise.race([load, file]);
       await browser.refreshPage(Math.min(5000, left()));
-      return pageState();
+      browser.graphics ??= await browser.graphicsPid().catch(() => null);
+      return pageState(restarted ? { restarted } : {});
     } catch (error) {
       const detail = String(error?.message ?? error);
       const tail = stderrSnippet(browser.stderrTail);
@@ -1445,9 +1490,18 @@ export const OPS = {
   },
   async screenshot({ quality = 70 } = {}) {
     await browser.start();
-    const { data, late } = await browser.picture(Math.max(20, Math.min(90, Number(quality) || 70)));
+    let timer;
+    const none = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        browser.blind = true;
+        reject(new Error("the browser draws nothing on this page any more"));
+      }, opRemaining(NO_PICTURE_MS));
+    });
+    const { data, late } = await Promise.race([browser.picture(Math.max(20, Math.min(90, Number(quality) || 70))), none]).finally(() => clearTimeout(timer));
     const view = await browser.viewport();
-    return pageState({ data, mimeType: "image/jpeg", width: view.width, height: view.height, late });
+    // Without its graphics process a page's 3D part is blank, and the picture alone does not say why.
+    const broken = await browser.broken();
+    return pageState({ data, mimeType: "image/jpeg", width: view.width, height: view.height, late, ...(broken ? { broken } : {}) });
   },
   async screencast({ on }) {
     browser.screencast = Boolean(on);
