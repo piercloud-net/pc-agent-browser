@@ -417,6 +417,9 @@ const FOCUS_JS = (ref, clear) => `(() => {
 const CAPTURE_LATE_MS = 3000;
 /** No picture at all by then means the graphics hang: the frame on the screen comes at once from a page that still draws. */
 const NO_PICTURE_MS = 15_000;
+/** So long after a fresh browser every answer says that there was one: a chat that had a page in the old one may not
+ * have asked for it. */
+const FRESH_TOLD_MS = 600_000;
 /** The JPEG quality of the live view. */
 const LIVE_QUALITY = 60;
 
@@ -487,6 +490,8 @@ class Browser {
     /** The graphics process this browser started with, and whether it still gives pictures (broken()). */
     this.graphics = null;
     this.blind = false;
+    /** The last fresh browser that took the place of one with pages in it (restart()). */
+    this.fresh = null;
     // What a page would see: "the browser has a display" is a fact the ops report and the
     // activation below depends on.
     this.shown = false;
@@ -781,7 +786,7 @@ class Browser {
   /** Point every page op at one jar. "" is the profile's own tab. */
   usePage(name) {
     const page = this.pages.get(name);
-    if (!page) throw new Error(`no jar named ${JSON.stringify(name)} is open in this browser; open it with the context op`);
+    if (!page) throw new Error(`no jar named ${JSON.stringify(name)} is open in this browser${this.fresh ? ", which was started afresh since" : ""}; open it with the context op`);
     this.active = name;
     this.session = page.sessionId;
     this.targetId = page.targetId;
@@ -1202,14 +1207,16 @@ class Browser {
     return this.graphics === now ? "" : "graphics";
   }
 
-  /** A fresh browser on the same profile. It says what was open, because more than one chat may use this browser:
-   * the profile's sign-ins stay, a jar's go with it. */
+  /** A fresh browser on the same profile: its sign-ins stay, a jar's go with it. More than one chat may use this
+   * browser, so what was open is counted and never named: an address can be private to another chat. The other chats
+   * hear of it in their own next answers (pageState's fresh). */
   async restart(why) {
-    const closed = [...this.pages.values()]
-      .map(({ name, url }) => ({ context: name, url: name === this.active ? this.url : url }))
-      .filter(({ context, url }) => context !== "" || url !== "about:blank");
+    const jars = this.pages.size - (this.pages.has("") ? 1 : 0);
+    const first = this.active === "" ? this.url : this.pages.get("")?.url;
+    const closed = { pages: jars + (first && first !== "about:blank" ? 1 : 0), jars };
     log(`a fresh browser (${why})`);
     await this.close();
+    this.fresh = { why, at: Date.now() };
     await this.start();
     if (this.screencast) this.cast(LIVE_QUALITY, 5000).catch((error) => log(`the live view did not start in the fresh browser: ${error?.message ?? error}`));
     return { why, closed };
@@ -1276,6 +1283,9 @@ function pageState(extra = {}) {
   if (dialog) state.dialog = dialog;
   const downloads = browser.downloads.take(browser.active);
   if (downloads.length > 0) state.downloads = downloads;
+  if (browser.fresh && !extra.restarted && Date.now() - browser.fresh.at < FRESH_TOLD_MS) {
+    state.fresh = { why: browser.fresh.why, seconds: Math.round((Date.now() - browser.fresh.at) / 1000) };
+  }
   return state;
 }
 
@@ -1384,8 +1394,10 @@ export const OPS = {
     let download;
     let restarted;
     try {
-      const why = restart === true && browser.cdp ? "asked" : await browser.broken();
-      if (why) {
+      const broken = await browser.broken();
+      const why = restart === true && browser.cdp ? "asked" : broken;
+      // By itself only while no jar is open: a jar's sign-ins would go with the old browser, so that is asked for.
+      if (why === "asked" || (why && browser.pages.size < 2)) {
         restarted = await within(browser.restart(why), "starting a fresh browser");
         // The jar this call is for went with the old browser.
         if (String(context ?? "").trim() !== "") await within(browser.openContext({ name: context }), "opening the jar again");
@@ -1403,7 +1415,7 @@ export const OPS = {
       await Promise.race([load, file]);
       await browser.refreshPage(Math.min(5000, left()));
       browser.graphics ??= await browser.graphicsPid().catch(() => null);
-      return pageState(restarted ? { restarted } : {});
+      return pageState(restarted ? { restarted } : broken ? { broken } : {});
     } catch (error) {
       const detail = String(error?.message ?? error);
       const tail = stderrSnippet(browser.stderrTail);

@@ -37,8 +37,8 @@
     "navigate": {
       "slice": "required",
       "args": { "url": "string, http or https (a bare host is read as https); about:blank only from about:", "restart": "boolean, optional: a fresh browser first" },
-      "result": ["url", "title", "sandbox", "dialog", "restarted"],
-      "note": "restarted is there when the page opened in a fresh browser: {why: asked | graphics (the graphics process died) | no-picture (a screenshot got none), closed: the pages that were open, {context, url}}. The profile's sign-ins stay, a jar's go with it",
+      "result": ["url", "title", "sandbox", "dialog", "restarted", "broken"],
+      "note": "restarted is there when the page opened in a fresh browser: {why: asked | graphics (the graphics process died) | no-picture (a screenshot got none), closed: {pages, jars}, how many were open}. The profile's sign-ins stay, a jar's go with it; so with a jar open the browser is not replaced by itself, and broken says why it should be. For ten minutes after a fresh browser the other answers of the page ops carry fresh: {why, seconds since}",
       "refuses": "file:, chrome:, devtools:, view-source:, javascript:, data: -- the browser is for the web, not for the zone's files or the browser's internals"
     },
     "back": { "slice": "required", "args": {}, "result": ["url", "title"] },
