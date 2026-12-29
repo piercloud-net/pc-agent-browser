@@ -163,7 +163,8 @@ Chromium says `navigator.webdriver` true for a browser that is driven over a pip
 
 A page may still have to know that an agent is driving, such as a feed the person answers in. For it, every
 document gets `localStorage["home-updates.automated"] = "1"` before its first script: tabs, jars, frames in
-a process of their own, and a second tab in the moment before the one-tab rule closes it. The two go together:
+a process of their own, and a second tab in the moment before the one-tab rule closes it. A document without storage of its own
+(`data:`, a sandbox without `allow-same-origin`) can't carry it; it has no sign-in either. The two go together:
 
 * The flag is never set without the mark.
 * A browser that refuses the mark doesn't launch, and a jar that can't be marked isn't opened.

@@ -727,9 +727,11 @@ class Browser {
       await Promise.all([ours ? null : this.mark(sessionId, 5000), this.cdp.send("Runtime.runIfWaitingForDebugger", {}, sessionId, 5000)]);
       if (ours) await this.cdp?.send("Target.detachFromTarget", { sessionId }, undefined, 5000);
     } catch (error) {
-      // A tab the one-tab rule has closed meanwhile ends here too, and that is no news.
-      if (targetInfo.type === "iframe") log(`a frame could not be marked as an agent's: ${error.message}`);
-      if (!ours) this.cdp?.send("Target.closeTarget", { targetId: targetInfo.targetId }, undefined, 5000).catch(() => undefined);
+      // Closing a frame's target closes the whole page, so a frame is only spoken of: it is slow or
+      // gone, and its mark still stands before the go-ahead. A tab the one-tab rule has closed
+      // meanwhile ends here too, and that is no news.
+      if (targetInfo.type === "iframe") log(`a frame did not answer when it got its mark: ${error.message}`);
+      else if (!ours) this.cdp?.send("Target.closeTarget", { targetId: targetInfo.targetId }, undefined, 5000).catch(() => undefined);
     }
   }
 
