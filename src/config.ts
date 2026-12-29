@@ -49,6 +49,13 @@ export function profileRefusal(profile = PROFILE, tmpdir = process.env.TMPDIR ||
 // can plant a symlink here that points into the profile; a browser-side open
 // that followed it would read the profile as pc-browser and hand it to a page.
 export const SHARE = process.env.PC_BROWSER_SHARE || "/srv/pc-browser-share";
+// How much of the machine's disk downloads may take (src/downloads.ts): files and MiB in SHARE
+// together, and the MiB that stay free whatever a site sends.
+export const DOWNLOAD_MAX_FILES = Number(process.env.PC_BROWSER_DOWNLOAD_MAX_FILES) || 50;
+export const DOWNLOAD_MAX_MIB = Number(process.env.PC_BROWSER_DOWNLOAD_MAX_MIB) || 2048;
+export const DOWNLOAD_RESERVE_MIB = Number(process.env.PC_BROWSER_DOWNLOAD_RESERVE_MIB) || 2048;
+// How long a download may stand still before it is given up.
+export const DOWNLOAD_STALL_S = Number(process.env.PC_BROWSER_DOWNLOAD_STALL_S) || 60;
 export const WIDTH = 1280;
 export const HEIGHT = 800;
 // THE SCREEN THE BROWSER HAS TO ITSELF (2026-12-23, the headed launch shape). The window

@@ -41,6 +41,8 @@ import { out, log } from "./log.ts";
 import { checkUrl, frameUrlAllowed } from "./url.ts";
 import { MAX_CONTEXTS, CONTEXT_HEADROOM_MIB, nowSeconds, normaliseRow, selectDisposals, readLedger, writeLedger } from "./jars.ts";
 import { memoryGate, memoryCurrent, memoryNote } from "./memory.ts";
+import { giveHollowKey } from "./webauthn.ts";
+import { Downloads } from "./downloads.ts";
 
 // The deadline of the request being handled (set in handle(); Infinity when an
 // exported op is called directly by a contract case).
@@ -487,6 +489,16 @@ class Browser {
     // always had, and the one every op uses until a jar is asked for.
     this.pages = new Map();
     this.active = "";
+    // Files a page hands over (src/downloads.ts). Its calls are the browser's own, not a page's.
+    // A download event names a frame and never a jar, so what the browser says of its contexts,
+    // sessions and frames is kept here: context id -> jar, session -> jar, frame -> jar.
+    this.contextJars = new Map<string, string>();
+    this.sessionJars = new Map<string, string>();
+    this.frameJars = new Map<string, string>();
+    this.downloads = new Downloads(
+      (method, params) => (this.cdp ? this.cdp.send(method, params, undefined, 10000) : Promise.reject(new Error("the browser is not running"))),
+      () => [...this.contextJars.keys()],
+    );
   }
 
   async start() {
@@ -637,12 +649,14 @@ class Browser {
         }
       });
       cdp.listeners.add((message) => this.onEvent(message));
-      // DOWNLOADS STAY OFF IN THIS USER-SPLIT PR: turning them on is its own
-      // change with a size and count limit. When they do turn on they write only
-      // into SHARE and only through shareTarget/openShareFile (regular files
-      // only, no symlink following), because the agent can plant a symlink in
-      // SHARE that points into the profile.
-      await cdp.send("Browser.setDownloadBehavior", { behavior: "deny" }, undefined, left()).catch(() => undefined);
+      // Downloads go through this process, never straight into SHARE (src/downloads.ts). A browser
+      // that will not take that setting saves nothing at all.
+      this.downloads.reset();
+      for (const known of [this.contextJars, this.sessionJars, this.frameJars]) known.clear();
+      await this.downloads.allow().catch(async (error) => {
+        log(`downloads stay off: ${error?.message ?? error}`);
+        await cdp.send("Browser.setDownloadBehavior", { behavior: "deny" }, undefined, left()).catch(() => undefined);
+      });
       await cdp.send("Target.setDiscoverTargets", { discover: true }, undefined, left());
       // A new tab waits before its first script until onWaiting lets it go: it may run for a moment
       // before the one-tab rule closes it.
@@ -664,6 +678,7 @@ class Browser {
       await this.page("Runtime.enable", {}, left());
       await this.mark(sessionId, left());
       await this.page("Page.addScriptToEvaluateOnNewDocument", { source: ONE_TAB_JS }, left());
+      await giveHollowKey((method, params) => this.page(method, params, left())).catch((error) => log(`a page that asks for a passkey will wait: ${error?.message ?? error}`));
       if (!shown) {
         // THE HEADLESS SHAPE STATES ITS VIEWPORT, the headed one HAS it (2026-12-23). An override
         // in a browser with a window makes innerWidth/outerWidth disagree with a real window's
@@ -853,7 +868,9 @@ class Browser {
       for (const info of targetInfos) {
         if (info.type === "page" && info.browserContextId === contextId) await this.cdp.send("Target.closeTarget", { targetId: info.targetId }).catch(() => undefined);
       }
+      this.downloads.gone(name);
       await this.cdp.send("Target.disposeBrowserContext", { browserContextId: contextId }).catch((error) => log(`the browser refused to dispose ${name}: ${error.message}`));
+      this.contextJars.delete(contextId);
     }
     this.pages.delete(name);
     if (this.active === name) this.usePage("");
@@ -890,6 +907,7 @@ class Browser {
     const { browserContextId } = await this.cdp.send("Target.createBrowserContext", { disposeOnDetach: false }, undefined, opRemaining(10000));
     // Recorded BEFORE the create: its targetCreated event arrives first (issue #16).
     this.jarPagesOpening.add(String(browserContextId));
+    this.contextJars.set(String(browserContextId), wanted);
     let created;
     let sessionId;
     try {
@@ -898,12 +916,15 @@ class Browser {
       await this.mark(sessionId, opRemaining(10000));
     } catch (error) {
       this.jarPagesOpening.delete(String(browserContextId));
+      this.contextJars.delete(String(browserContextId));
       await this.cdp?.send("Target.disposeBrowserContext", { browserContextId }, undefined, 5000).catch(() => undefined);
       throw error;
     }
     const setup = (method, params = {}) => this.cdp.send(method, params, sessionId).catch(() => undefined);
     await setup("Runtime.enable");
     await setup("Page.addScriptToEvaluateOnNewDocument", { source: ONE_TAB_JS });
+    await giveHollowKey((method, params = {}) => this.cdp.send(method, params, sessionId)).catch((error) => log(`a page that asks for a passkey will wait: ${error?.message ?? error}`));
+    await this.downloads.allow(String(browserContextId)).catch((error) => log(`downloads stay off in this jar: ${error?.message ?? error}`));
     if (!this.shown) {
       await setup("Emulation.setDeviceMetricsOverride", { width: WIDTH, height: HEIGHT, deviceScaleFactor: 1, mobile: false });
       await setup("Emulation.setFocusEmulationEnabled", { enabled: true });
@@ -918,8 +939,40 @@ class Browser {
     return { name: wanted, browserContextId, created: true };
   }
 
+  /** Which jar a frame belongs to: a tab, popup or framed process says its context when this driver is
+   * attached to it, and a frame inside one is announced on that one's session. */
+  noteFrame(method, params, sessionId) {
+    let frame = "";
+    let jar: string | undefined;
+    if (method === "Target.attachedToTarget") {
+      frame = params.targetInfo.targetId;
+      jar = this.contextJars.get(String(params.targetInfo.browserContextId ?? "")) ?? "";
+      this.sessionJars.set(params.sessionId, jar);
+    } else if (method === "Target.detachedFromTarget") {
+      this.sessionJars.delete(params.sessionId);
+    } else if (method === "Page.frameDetached" && params.reason === "remove") {
+      this.frameJars.delete(params.frameId);
+    } else if (method === "Page.frameAttached" || method === "Page.frameNavigated") {
+      frame = params.frameId ?? params.frame.id;
+      jar = this.sessionJars.get(sessionId);
+    }
+    if (frame === "" || jar === undefined) return;
+    this.frameJars.delete(frame);
+    this.frameJars.set(frame, jar);
+    // A page may make frames without end: the oldest are forgotten, and never a jar's own page.
+    if (this.frameJars.size <= 5000) return;
+    const tabs = new Set([...this.pages.values()].map((page) => page.targetId));
+    for (const oldest of this.frameJars.keys()) {
+      if (tabs.has(oldest)) continue;
+      this.frameJars.delete(oldest);
+      break;
+    }
+  }
+
   onEvent(message) {
     const { method, params, sessionId } = message;
+    this.noteFrame(method, params, sessionId);
+    if (this.downloads.onEvent(method, params, this.frameJars.get(params?.frameId) ?? null)) return;
     if (method === "Target.attachedToTarget" && params.waitingForDebugger) {
       this.onWaiting(params);
       return;
@@ -1131,6 +1184,7 @@ async function settle(after) {
   // A click or a key may start a navigation: wait briefly for its load, never
   // for long, then report where the page is.
   await Promise.race([browser.waitLoad(4000), new Promise((resolve) => setTimeout(resolve, after))]);
+  await browser.downloads.brief(4000, browser.active);
   await browser.refreshPage();
 }
 
@@ -1140,6 +1194,8 @@ function pageState(extra = {}) {
   const state = { url: browser.url, title: browser.title, sandbox: browser.sandbox, context: browser.active, ...extra };
   const dialog = browser.takeDialog();
   if (dialog) state.dialog = dialog;
+  const downloads = browser.downloads.take(browser.active);
+  if (downloads.length > 0) state.downloads = downloads;
   return state;
 }
 
@@ -1219,6 +1275,7 @@ export const OPS = {
       // stopped binding is SEEN instead of inferred from an OOM elsewhere.
       memory: memory ? { ...memory, escaped: escapedChildren(), gate: memoryGate({ high: memory.high, current: memory.current, headroom: CONTEXT_HEADROOM_MIB * 1048576 }) } : null,
       contexts: await browser.ledgerView().catch(() => []),
+      downloads: browser.downloads.list(),
     };
   },
   async context(args) {
@@ -1244,15 +1301,19 @@ export const OPS = {
       });
       return Promise.race([promise, expiry]).finally(() => clearTimeout(timer));
     };
+    let download;
     try {
       await within(browser.start(), "starting the browser");
       const load = browser.waitLoad(left());
+      // An address that answers with a file loads no page: the download beginning is the answer.
+      download = browser.downloads.next(browser.active);
+      const file = download.news.then(() => browser.downloads.brief(4000, browser.active));
       const answer = await browser.page("Page.navigate", { url: checked.url }, Math.min(NAV_TIMEOUT_MS, left()));
       // ERR_ABORTED is a navigation another one replaced (a click still landing,
       // a redirect the page made itself): wait for whatever loads, then say where
       // the page is. Every other error is the page's and is reported.
       if (answer.errorText && answer.errorText !== "net::ERR_ABORTED") throw new Error(answer.errorText);
-      await load;
+      await Promise.race([load, file]);
       await browser.refreshPage(Math.min(5000, left()));
       return pageState();
     } catch (error) {
@@ -1262,6 +1323,8 @@ export const OPS = {
       // carries it: "Page.navigate timed out (Helium said: ...)" names the cause.
       const said = tail !== "" && !detail.includes(tail) ? ` (Helium said: ${tail})` : "";
       throw new Error(`could not open ${checked.url}: ${detail}${said}`);
+    } finally {
+      download?.leave();
     }
   },
   async back() {

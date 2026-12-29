@@ -26,6 +26,38 @@ export const WEBAUTHN_OPTIONS = {
   defaultBackupState: true,
 } as const;
 
+/** THE KEY THAT HOLDS NOTHING (2026-12-28). This browser has no passkey of anybody's, and a page that
+ * asks for one must hear that. Without an authenticator Chromium asks in a window of its own, which
+ * neither the live view nor a snapshot shows, and the page waits for ever: Google stays on "Verifying
+ * it's you..." and its "Try another way" does nothing. With this one the request ends at once with
+ * NotAllowedError and Google offers the password.
+ *
+ * It is a plain USB key that keeps nothing and verifies nobody, so no site is told this machine can hold
+ * a passkey, and a request to make one is refused. A site that asks for a plain security key gets an
+ * answer whose "someone was there" bit is off (`isBadUP`), which a site must refuse: nobody may end up
+ * with a second factor that exists only in this browser's memory. */
+export const HOLLOW_KEY = {
+  protocol: "ctap2",
+  transport: "usb",
+  hasResidentKey: false,
+  hasUserVerification: false,
+  isUserVerified: false,
+  automaticPresenceSimulation: true,
+} as const;
+
+/** Give one page session the hollow key. `send` speaks on that session. A key that could not be told to
+ * say "nobody was there" is taken away again: no answer is better than a false one. */
+export async function giveHollowKey(send: (method: string, params?: Record<string, unknown>) => Promise<any>): Promise<void> {
+  await send("WebAuthn.enable", { enableUI: false });
+  try {
+    const { authenticatorId } = await send("WebAuthn.addVirtualAuthenticator", { options: { ...HOLLOW_KEY } });
+    await send("WebAuthn.setResponseOverrideBits", { authenticatorId, isBadUP: true });
+  } catch (error) {
+    await send("WebAuthn.disable").catch(() => undefined);
+    throw error;
+  }
+}
+
 export type CredentialInput = {
   credentialIdB64: string;
   rpId: string;
