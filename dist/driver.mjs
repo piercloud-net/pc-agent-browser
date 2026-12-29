@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// pc-browser 0.1.5 -- the agent browser, one file, node builtins only.
+// pc-browser 0.1.6 -- the agent browser, one file, node builtins only.
 //
 //   node pc-browser.mjs           the driver: the JSON-lines wire schema/ops.json
 //                                 describes (ops/1) on stdin/stdout. What the slice's
@@ -1236,6 +1236,16 @@ const FOCUS_JS = (ref, clear) => `(() => {
   return { ok: true };
 })()`;
 
+/** How long a picture may take before the frame on the screen is taken instead. */
+const CAPTURE_LATE_MS = 3000;
+/** No picture at all by then means the graphics hang: the frame on the screen comes at once from a page that still draws. */
+const NO_PICTURE_MS = 15_000;
+/** So long after a fresh browser (or a crash) every answer says that there was one: a chat that had a page in the old one may not
+ * have asked for it. */
+const FRESH_TOLD_MS = 600_000;
+/** The JPEG quality of the live view. */
+const LIVE_QUALITY = 60;
+
 const RECT_JS = (ref) => `(() => {
   const el = document.querySelector('[data-pc-ref="${Number(ref)}"]');
   if (!el) return { error: 'no element with ref ${Number(ref)} on this page: take a new snapshot' };
@@ -1288,6 +1298,8 @@ class Browser {
     this.targetId = null;
     this.sandbox = null;
     this.screencast = false;
+    /** Who waits for the next frame, whether or not the live view is on (picture()). */
+    this.frameTakers = [];
     this.seq = 0;
     this.url = "about:blank";
     this.title = "";
@@ -1298,6 +1310,11 @@ class Browser {
     // starts, when the shape is "screen". null means the browser is on the display it was
     // given, or headless.
     this.screen = new Screen();
+    /** The graphics process this browser started with, and whether a page gave no picture or no answer in time (broken()). */
+    this.graphics = null;
+    this.hung = "";
+    /** The last fresh browser that took the place of one with pages in it (restart()). */
+    this.fresh = null;
     // What a page would see: "the browser has a display" is a fact the ops report and the
     // activation below depends on.
     this.shown = false;
@@ -1455,6 +1472,8 @@ class Browser {
       this.sandbox = sandbox;
       this.targetId = null;
       this.session = null;
+      this.graphics = null;
+      this.hung = "";
       this.stderrTail = stderr;
       exited.then((exit) => {
         const reason = exitReason(stderr, exit);
@@ -1465,6 +1484,8 @@ class Browser {
           // A load that was in flight is over too: nothing is coming to load.
           this.releaseLoadWaiters();
           log(`the browser exited: ${reason}`);
+          this.fresh = { why: "died", at: Date.now() };
+          this.forgetPages();
           this.child = null;
           this.cdp = null;
           this.session = null;
@@ -1590,7 +1611,7 @@ class Browser {
   /** Point every page op at one jar. "" is the profile's own tab. */
   usePage(name) {
     const page = this.pages.get(name);
-    if (!page) throw new Error(`no jar named ${JSON.stringify(name)} is open in this browser; open it with the context op`);
+    if (!page) throw new Error(`no jar named ${JSON.stringify(name)} is open in this browser${this.fresh ? ", which was started afresh since" : ""}; open it with the context op`);
     this.active = name;
     this.session = page.sessionId;
     this.targetId = page.targetId;
@@ -1855,6 +1876,8 @@ class Browser {
       this.page("Page.handleJavaScriptDialog", { accept: params.type === "alert" || params.type === "beforeunload" }).catch(() => undefined);
     } else if (method === "Page.screencastFrame") {
       this.page("Page.screencastFrameAck", { sessionId: params.sessionId }).catch(() => undefined);
+      for (const taker of this.frameTakers) if (taker.sessionId === sessionId) taker.take(params.data);
+      if (!this.screencast) return;
       this.seq += 1;
       out({
         event: "frame",
@@ -1962,22 +1985,99 @@ class Browser {
     return { width, height };
   }
 
+  /** The page as a JPEG. A CAPTURE WAITS FOR NEW FRAMES, and a heavy 3D page without a GPU takes seconds
+   * for each (measured 2026-12-30: 800,000 triangles, 5 s a frame, no answer in 30 s). A screencast hands
+   * over the frame that is on the screen at once, so that is the answer when the capture is late, and late says so. */
+  async picture(quality) {
+    const captured = this.page("Page.captureScreenshot", { format: "jpeg", quality });
+    captured.catch(() => undefined);
+    let timer;
+    const late = new Promise((resolve) => (timer = setTimeout(resolve, CAPTURE_LATE_MS)));
+    const shot = await Promise.race([captured, late]);
+    clearTimeout(timer);
+    if (shot) return { data: shot.data, late: false };
+    // Only this page's frame will do: another jar's page may still have one on its way.
+    let taker;
+    const frame = new Promise((resolve) => this.frameTakers.push((taker = { sessionId: this.session, take: resolve })));
+    try {
+      // One that runs has sent its last frame already: a new one starts with the frame on the screen.
+      await this.page("Page.stopScreencast", {}, 5000).catch(() => undefined);
+      // Without it the capture may still answer.
+      await this.cast(quality, 5000).catch(() => undefined);
+      return await Promise.race([frame.then((data) => ({ data, late: true })), captured.then(({ data }) => ({ data, late: false }))]);
+    } finally {
+      this.frameTakers = this.frameTakers.filter((other) => other !== taker);
+      // The live view goes on at its own quality; nobody waits for that.
+      this.page("Page.stopScreencast", {}, 5000)
+        .catch(() => undefined)
+        .then(() => (this.screencast ? this.cast(LIVE_QUALITY, 5000) : undefined))
+        .catch((error) => log(`the live view did not start again after a screenshot: ${error?.message ?? error}`));
+    }
+  }
+
+  /** The graphics process's pid, or null when there is none (or the browser does not say). */
+  async graphicsPid() {
+    const { processInfo } = await this.cdp.send("SystemInfo.getProcessInfo", {}, undefined, opRemaining(2000));
+    return processInfo.find(({ type }) => type === "GPU")?.id ?? null;
+  }
+
+  /** Why this browser is not worth another page, or "". A heavy 3D page can take the graphics process down, and
+   * pages opened after that draw nothing or take 25 s for everything (measured on a piercloud, 2026-12-29). */
+  async broken() {
+    if (!this.cdp) return "";
+    // A page that was only busy answers again by now; one that gave no picture is not asked twice.
+    if (this.hung === "page" && (await this.page("Runtime.evaluate", { expression: "1" }, 1500).then(() => true, () => false))) this.hung = "";
+    if (this.hung) return "hung";
+    const now = await this.graphicsPid().catch(() => undefined);
+    if (now === undefined) return "";
+    this.graphics ??= now;
+    return this.graphics === now ? "" : "graphics";
+  }
+
+  /** A fresh browser on the same profile: its sign-ins stay, a jar's go with it. More than one chat may use this
+   * browser, so what was open is counted and never named: an address can be private to another chat. The other chats
+   * hear of it in their own next answers (pageState's fresh). */
+  async restart(why) {
+    const jars = this.pages.size - (this.pages.has("") ? 1 : 0);
+    const first = this.active === "" ? this.url : this.pages.get("")?.url;
+    const closed = { pages: jars + (first && first !== "about:blank" ? 1 : 0), jars };
+    log(`a fresh browser (${why})`);
+    await this.close();
+    this.forgetPages();
+    this.fresh = { why, at: Date.now() };
+    await this.start();
+    if (this.screencast) this.cast(LIVE_QUALITY, 5000).catch((error) => log(`the live view did not start in the fresh browser: ${error?.message ?? error}`));
+    return { why, closed };
+  }
+
+  /** The browser is gone and its pages with it: no later op may take a jar for open or tell an old address. */
+  forgetPages() {
+    this.pages.clear();
+    this.active = "";
+    this.url = "about:blank";
+    this.title = "";
+  }
+
+  /** The page's frames as they are drawn. */
+  cast(quality, timeoutMs) {
+    return this.page("Page.startScreencast", { format: "jpeg", quality, maxWidth: WIDTH, maxHeight: HEIGHT, everyNthFrame: 1 }, timeoutMs);
+  }
+
   async startScreencast() {
     // A screencast that is ALREADY running is this call's own outcome, not its
     // failure: Chromium answers "Screencast is already active" whenever a stop was
     // lost (a killed link, an op cut by its budget), and failing the poll for that
     // would leave the panel with no status at all while the browser was fine.
-    await this.page("Page.startScreencast", { format: "jpeg", quality: 60, maxWidth: WIDTH, maxHeight: HEIGHT, everyNthFrame: 1 }, 10000)
-      .catch((error) => {
-        if (!/already active/i.test(String(error?.message ?? error))) throw error;
-      });
+    await this.cast(LIVE_QUALITY, 10000).catch((error) => {
+      if (!/already active/i.test(String(error?.message ?? error))) throw error;
+    });
     // Headless sends a frame only when something paints: send the current
     // view at once so a viewer that just arrived is not looking at nothing.
-    const shot = await this.page("Page.captureScreenshot", { format: "jpeg", quality: 60 }, 10000).catch(() => null);
-    if (shot) {
+    const { data } = await this.picture(LIVE_QUALITY).catch(() => ({ data: null }));
+    if (data) {
       const view = await this.viewport();
       this.seq += 1;
-      out({ event: "frame", seq: this.seq, data: shot.data, width: view.width, height: view.height, url: this.url, title: this.title });
+      out({ event: "frame", seq: this.seq, data, width: view.width, height: view.height, url: this.url, title: this.title });
     }
   }
 
@@ -2019,6 +2119,9 @@ function pageState(extra = {}) {
   if (dialog) state.dialog = dialog;
   const downloads = browser.downloads.take(browser.active);
   if (downloads.length > 0) state.downloads = downloads;
+  if (browser.fresh && !extra.restarted && Date.now() - browser.fresh.at < FRESH_TOLD_MS) {
+    state.fresh = { why: browser.fresh.why, seconds: Math.round((Date.now() - browser.fresh.at) / 1000) };
+  }
   return state;
 }
 
@@ -2109,7 +2212,7 @@ export const OPS = {
     await browser.start();
     return OPS.status();
   },
-  async navigate({ url }) {
+  async navigate({ url, restart, context }) {
     const checked = checkUrl(url);
     if (checked.error) throw new Error(checked.error);
     const deadline = opDeadline === Infinity ? Date.now() + OP_DEADLINE_MS : opDeadline;
@@ -2125,7 +2228,19 @@ export const OPS = {
       return Promise.race([promise, expiry]).finally(() => clearTimeout(timer));
     };
     let download;
+    let restarted;
     try {
+      const broken = await browser.broken();
+      const why = restart === true && browser.cdp ? "asked" : broken;
+      // By itself only while no jar is open: a jar's sign-ins would go with the old browser, so that is asked for.
+      if (why === "asked" || (why && browser.pages.size < 2)) {
+        // The jar this call is for (named, or the one in use) goes with the old browser: it is opened again, empty,
+        // and never the default page instead.
+        const jar = String(context ?? "").trim() || browser.active;
+        const row = readLedger().find((entry) => entry.name === jar);
+        restarted = await within(browser.restart(why), "starting a fresh browser");
+        if (jar !== "") await within(browser.openContext({ name: jar, agent: row?.agent, hold: row?.hold }), "opening the jar again");
+      }
       await within(browser.start(), "starting the browser");
       const load = browser.waitLoad(left());
       // An address that answers with a file loads no page: the download beginning is the answer.
@@ -2138,7 +2253,8 @@ export const OPS = {
       if (answer.errorText && answer.errorText !== "net::ERR_ABORTED") throw new Error(answer.errorText);
       await Promise.race([load, file]);
       await browser.refreshPage(Math.min(5000, left()));
-      return pageState();
+      browser.graphics ??= await browser.graphicsPid().catch(() => null);
+      return pageState(restarted ? { restarted } : broken ? { broken } : {});
     } catch (error) {
       const detail = String(error?.message ?? error);
       const tail = stderrSnippet(browser.stderrTail);
@@ -2225,9 +2341,21 @@ export const OPS = {
   },
   async screenshot({ quality = 70 } = {}) {
     await browser.start();
-    const shot = await browser.page("Page.captureScreenshot", { format: "jpeg", quality: Math.max(20, Math.min(90, Number(quality) || 70)) });
+    // What this op waited in the queue is not the page's fault: only the full time says that the browser hangs.
+    const wait = opRemaining(NO_PICTURE_MS);
+    let timer;
+    const none = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        if (wait === NO_PICTURE_MS) browser.hung = "picture";
+        reject(new Error(`this page gave no picture in ${Math.round(wait / 1000)} s: it is too heavy to draw here, or the browser hangs`));
+      }, wait);
+    });
+    const { data, late } = await Promise.race([browser.picture(Math.max(20, Math.min(90, Number(quality) || 70))), none]).finally(() => clearTimeout(timer));
+    if (!late) browser.hung = "";
     const view = await browser.viewport();
-    return pageState({ data: shot.data, mimeType: "image/jpeg", width: view.width, height: view.height });
+    // Without its graphics process a page's 3D part is blank, and the picture alone does not say why.
+    const broken = await browser.broken();
+    return pageState({ data, mimeType: "image/jpeg", width: view.width, height: view.height, late, ...(broken ? { broken } : {}) });
   },
   async screencast({ on }) {
     browser.screencast = Boolean(on);
@@ -2261,6 +2389,7 @@ export const OPS = {
   },
   async stop() {
     await browser.close();
+    browser.forgetPages();
     return { running: false };
   },
 };
@@ -2307,7 +2436,11 @@ async function handle(line, receivedAt = Date.now()) {
     });
     out({ id, ok: true, result: await Promise.race([work, budget]) });
   } catch (error) {
-    out({ id, ok: false, error: String(error?.message ?? error).slice(0, 1000) });
+    const said = String(error?.message ?? error);
+    // A page that answers nothing keeps the next address waiting too (measured on a piercloud, 2026-12-29: 25 s each).
+    // Not an address that is slow to answer: that is the site's, and the page before it is fine.
+    if (PAGE_OPS.has(op) && op !== "navigate" && browser.cdp && !browser.hung && /timed out|did not answer/.test(said)) browser.hung = "page";
+    out({ id, ok: false, error: said.slice(0, 1000) });
   } finally {
     clearTimeout(timer);
     opDeadline = previousDeadline;
