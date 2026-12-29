@@ -35,7 +35,7 @@ const asked = [];
 const send = async (method, params) => {
   if (method !== "Browser.cancelDownload") return {};
   asked.push(params);
-  if (where.get(params.guid) !== params.browserContextId) throw new Error("No download item found for the given GUID");
+  if (!where.has(params.guid) || where.get(params.guid) !== params.browserContextId) throw new Error("No download item found for the given GUID");
   where.delete(params.guid);
   return {};
 };
@@ -110,6 +110,16 @@ downloads.sweep();
 await tick();
 assert.deepEqual(readdirSync(downloads.incoming), ["g7.crdownload"]);
 assert.equal(where.has("g8"), false);
+// One no call stops stays in sight while it grows, and goes when it stands still.
+writeFileSync(join(downloads.incoming, "g9.crdownload"), "x");
+downloads.sweep();
+writeFileSync(join(downloads.incoming, "g9.crdownload"), "xx");
+downloads.sweep();
+await tick();
+assert.equal(readdirSync(downloads.incoming).length, 2, "a file still being written was put out of sight");
+downloads.sweep();
+await tick();
+assert.deepEqual(readdirSync(downloads.incoming), ["g7.crdownload"]);
 rmSync(join(downloads.incoming, "g7.crdownload"));
 await downloads.stop("g7");
 progress("g7", "canceled", 0, 0);

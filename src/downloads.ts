@@ -75,7 +75,7 @@ export class Downloads {
   all = new Map<string, Download>();
   waiters: Array<{ jar: string; resolve: () => void }> = [];
   watch;
-  strangers = new Set<string>();
+  strangers = new Map<string, number>();
   send;
   jars;
 
@@ -180,15 +180,20 @@ export class Downloads {
 
   cancel(one: Download, why: string) {
     this.end(one, "failed", why);
-    void this.stop(one.guid).then(() => this.drop(one));
+    // A file the browser goes on writing stays in sight, so that sweep() asks again: one that is taken
+    // away meanwhile would grow where nobody looks.
+    void this.stop(one.guid).then((stopped) => {
+      if (stopped) this.drop(one);
+      else log("a download was not stopped; it is asked again");
+    });
   }
 
   /** The browser stops it. Chromium looks for a download only in the context the call names, and in
-   * the profile's own when it names none, so every open one is asked. */
-  async stop(guid: string) {
+   * the profile's own when it names none, so every open one is asked. Whether one of them had it. */
+  async stop(guid: string): Promise<boolean> {
     const asked = [undefined, ...this.jars()].map((browserContextId) => this.send("Browser.cancelDownload", { guid, ...(browserContextId ? { browserContextId } : {}) }));
     const answers = await Promise.allSettled(asked);
-    if (answers.every((answer) => answer.status === "rejected")) log(`a download was not stopped: ${(answers[0] as PromiseRejectedResult).reason?.message ?? "no answer"}`);
+    return answers.some((answer) => answer.status === "fulfilled");
   }
 
   /** A file that stands still, or nearly, gives its place back. */
@@ -209,16 +214,22 @@ export class Downloads {
     } catch {
       // no browser has saved anything yet
     }
-    const strangers = names.filter((name) => this.all.get(name.replace(/\.crdownload$/, ""))?.state !== "running");
-    for (const name of strangers) {
+    const strangers = new Map<string, number>();
+    for (const name of names) {
+      if (this.all.get(name.replace(/\.crdownload$/, ""))?.state === "running") continue;
+      strangers.set(name, lstatSync(join(this.incoming, name), { throwIfNoEntry: false })?.size ?? 0);
+    }
+    for (const [name, size] of strangers) {
       if (!this.strangers.has(name)) continue;
       const guid = name.replace(/\.crdownload$/, "");
       if (!this.all.has(guid)) log("a download the browser did not speak of was stopped");
-      const away = () => rmSync(join(this.incoming, name), { recursive: true, force: true });
-      away();
-      void this.stop(guid).then(away);
+      // Nobody writes to it any more when it was stopped or has not grown.
+      const still = this.strangers.get(name) === size;
+      void this.stop(guid).then((stopped) => {
+        if (stopped || still) rmSync(join(this.incoming, name), { recursive: true, force: true });
+      });
     }
-    this.strangers = new Set(strangers);
+    this.strangers = strangers;
   }
 
   /** A jar that was closed: its files stop, and nobody is left to be told of them. */
