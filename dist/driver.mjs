@@ -1312,7 +1312,7 @@ class Browser {
     this.screen = new Screen();
     /** The graphics process this browser started with, and whether a page gave no picture or no answer in time (broken()). */
     this.graphics = null;
-    this.hung = false;
+    this.hung = "";
     /** The last fresh browser that took the place of one with pages in it (restart()). */
     this.fresh = null;
     // What a page would see: "the browser has a display" is a fact the ops report and the
@@ -1473,7 +1473,7 @@ class Browser {
       this.targetId = null;
       this.session = null;
       this.graphics = null;
-      this.hung = false;
+      this.hung = "";
       this.stderrTail = stderr;
       exited.then((exit) => {
         const reason = exitReason(stderr, exit);
@@ -1485,6 +1485,7 @@ class Browser {
           this.releaseLoadWaiters();
           log(`the browser exited: ${reason}`);
           this.fresh = { why: "died", at: Date.now() };
+          this.forgetPages();
           this.child = null;
           this.cdp = null;
           this.session = null;
@@ -2024,6 +2025,8 @@ class Browser {
    * pages opened after that draw nothing or take 25 s for everything (measured on a piercloud, 2026-12-29). */
   async broken() {
     if (!this.cdp) return "";
+    // A page that was only busy answers again by now; one that gave no picture is not asked twice.
+    if (this.hung === "page" && (await this.page("Runtime.evaluate", { expression: "1" }, 1500).then(() => true, () => false))) this.hung = "";
     if (this.hung) return "hung";
     const now = await this.graphicsPid().catch(() => undefined);
     if (now === undefined) return "";
@@ -2040,10 +2043,19 @@ class Browser {
     const closed = { pages: jars + (first && first !== "about:blank" ? 1 : 0), jars };
     log(`a fresh browser (${why})`);
     await this.close();
+    this.forgetPages();
     this.fresh = { why, at: Date.now() };
     await this.start();
     if (this.screencast) this.cast(LIVE_QUALITY, 5000).catch((error) => log(`the live view did not start in the fresh browser: ${error?.message ?? error}`));
     return { why, closed };
+  }
+
+  /** The browser is gone and its pages with it: no later op may take a jar for open or tell an old address. */
+  forgetPages() {
+    this.pages.clear();
+    this.active = "";
+    this.url = "about:blank";
+    this.title = "";
   }
 
   /** The page's frames as they are drawn. */
@@ -2221,11 +2233,15 @@ export const OPS = {
       const broken = await browser.broken();
       const why = restart === true && browser.cdp ? "asked" : broken;
       // By itself only while no jar is open: a jar's sign-ins would go with the old browser, so that is asked for.
-      if (why === "asked" || (why && browser.pages.size < 2)) restarted = await within(browser.restart(why), "starting a fresh browser");
+      if (why === "asked" || (why && browser.pages.size < 2)) {
+        // The jar this call is for (named, or the one in use) goes with the old browser: it is opened again, empty,
+        // and never the default page instead.
+        const jar = String(context ?? "").trim() || browser.active;
+        const row = readLedger().find((entry) => entry.name === jar);
+        restarted = await within(browser.restart(why), "starting a fresh browser");
+        if (jar !== "") await within(browser.openContext({ name: jar, agent: row?.agent, hold: row?.hold }), "opening the jar again");
+      }
       await within(browser.start(), "starting the browser");
-      // The jar this call is for went with the old browser, replaced or crashed: never the default page instead.
-      const jar = String(context ?? "").trim();
-      if (jar !== "" && browser.active !== jar) await within(browser.openContext({ name: jar }), "opening the jar again");
       const load = browser.waitLoad(left());
       // An address that answers with a file loads no page: the download beginning is the answer.
       download = browser.downloads.next(browser.active);
@@ -2325,14 +2341,17 @@ export const OPS = {
   },
   async screenshot({ quality = 70 } = {}) {
     await browser.start();
+    // What this op waited in the queue is not the page's fault: only the full time says that the browser hangs.
+    const wait = opRemaining(NO_PICTURE_MS);
     let timer;
     const none = new Promise((_, reject) => {
       timer = setTimeout(() => {
-        browser.hung = true;
-        reject(new Error("the browser draws nothing on this page any more"));
-      }, opRemaining(NO_PICTURE_MS));
+        if (wait === NO_PICTURE_MS) browser.hung = "picture";
+        reject(new Error(`this page gave no picture in ${Math.round(wait / 1000)} s: it is too heavy to draw here, or the browser hangs`));
+      }, wait);
     });
     const { data, late } = await Promise.race([browser.picture(Math.max(20, Math.min(90, Number(quality) || 70))), none]).finally(() => clearTimeout(timer));
+    if (!late) browser.hung = "";
     const view = await browser.viewport();
     // Without its graphics process a page's 3D part is blank, and the picture alone does not say why.
     const broken = await browser.broken();
@@ -2418,7 +2437,8 @@ async function handle(line, receivedAt = Date.now()) {
   } catch (error) {
     const said = String(error?.message ?? error);
     // A page that answers nothing keeps the next address waiting too (measured on a piercloud, 2026-12-29: 25 s each).
-    if (PAGE_OPS.has(op) && browser.cdp && /timed out|did not answer/.test(said)) browser.hung = true;
+    // Not an address that is slow to answer: that is the site's, and the page before it is fine.
+    if (PAGE_OPS.has(op) && op !== "navigate" && browser.cdp && !browser.hung && /timed out|did not answer/.test(said)) browser.hung = "page";
     out({ id, ok: false, error: said.slice(0, 1000) });
   } finally {
     clearTimeout(timer);
