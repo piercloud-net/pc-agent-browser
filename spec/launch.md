@@ -154,10 +154,29 @@ Helium 0.30 GiB idle and 0.51 GiB with the screencast running, X server 20 MiB, 
 bb is the largest consumer, and the live view costs the browser about 200 MiB.
 
 Everything else the page reported was identical between the two shapes: `navigator.webdriver`
-false, UA-CH brands *Google Chrome 159 / Chromium 159 / "Not/A)Brand 8"* with `architecture`
+false (it read true on a piercloud on 2026-12-29: *The mark*), UA-CH brands *Google Chrome 159 / Chromium 159 / "Not/A)Brand 8"* with `architecture`
 arm and bitness 64, `hardwareConcurrency` 2 (affinity-bound), 12 of 29 font families,
 en-US, no media devices, `isUVPAA()` false, WebGL 1 and 2 through ANGLE/SwiftShader
 (35 and 30 extensions, maxTexture 8192, the same pixel hash).
+
+## The mark
+
+Chromium says `navigator.webdriver` true for a browser that is driven over a pipe (measured on a piercloud,
+2026-12-29), and a site's robot check reads that one value. The launch turns it off with
+`--disable-blink-features=AutomationControlled`.
+
+A page may still have to know that an agent is driving, such as a feed the person answers in. For it, every
+document gets `localStorage["home-updates.automated"] = "1"` before its first script: tabs, jars, frames in
+a process of their own, and a second tab in the moment before the one-tab rule closes it. A document without storage of its own
+(`data:`, a sandbox without `allow-same-origin`) can't carry it; it has no sign-in either. The two go together:
+
+* The flag is never set without the mark.
+* A browser that refuses the mark doesn't launch, and a jar that can't be marked isn't opened.
+* Rendering a page ahead of the click is off (`--disable-features=Prerender2`): such a page would run before
+  this driver has a session on it.
+
+The mark is not a lock. It tells an honest page who is there; what must not happen without the person needs
+the person's own sign-in or passkey.
 
 ## The rows that stay honest, and why
 
