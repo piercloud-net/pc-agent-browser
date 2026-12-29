@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// pc-browser 0.1.3 -- the agent browser, one file, node builtins only.
+// pc-browser 0.1.4 -- the agent browser, one file, node builtins only.
 //
 //   node pc-browser.mjs           the driver: the JSON-lines wire schema/ops.json
 //                                 describes (ops/1) on stdin/stdout. What the slice's
@@ -880,6 +880,14 @@ const ONE_TAB_JS = `(() => {
   window.open = (url) => { if (url) location.href = url; return window; };
 })()`;
 
+// THE BROWSER SAYS WHOSE IT IS WITH A MARK, NOT WITH navigator.webdriver (2026-12-29). Chromium sets
+// webdriver to true for any browser that is driven over a pipe, and a site's robot check reads that
+// one value, so the person's own errands failed on it. The launch turns it off
+// (--disable-blink-features=AutomationControlled). A page that refuses an agent, such as a feed the
+// person answers in, reads this mark as well, so the two go together: a page that can't be marked
+// is not opened, and the flag is never set without the mark.
+const MARK_JS = `try{localStorage.setItem("home-updates.automated","1")}catch(e){}`;
+
 const KEYS = {
   Enter: { key: "Enter", code: "Enter", keyCode: 13, text: "\r" },
   Tab: { key: "Tab", code: "Tab", keyCode: 9 },
@@ -992,6 +1000,10 @@ class Browser {
     }
     args.push(
       "--remote-debugging-pipe",
+      // With MARK_JS only, never alone.
+      "--disable-blink-features=AutomationControlled",
+      // A page rendered ahead of the click has no session of ours yet, so no mark.
+      "--disable-features=Prerender2",
       `--user-data-dir=${PROFILE}`,
       `--window-size=${WIDTH},${HEIGHT}`,
       "--force-device-scale-factor=1",
@@ -1086,6 +1098,9 @@ class Browser {
       // SHARE that points into the profile.
       await cdp.send("Browser.setDownloadBehavior", { behavior: "deny" }, undefined, left()).catch(() => undefined);
       await cdp.send("Target.setDiscoverTargets", { discover: true }, undefined, left());
+      // A new tab waits before its first script until onWaiting lets it go: it may run for a moment
+      // before the one-tab rule closes it.
+      await cdp.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true, filter: [{ type: "page" }] }, undefined, left());
       // The tab Helium opens by itself is not the one we drive (attaching to it
       // can leave Page.enable unanswered): open our own and close the rest.
       const created = await cdp.send("Target.createTarget", { url: "about:blank" }, undefined, left());
@@ -1100,8 +1115,8 @@ class Browser {
       this.pages.clear();
       this.pages.set("", { name: "", targetId: page.targetId, sessionId, url: "about:blank", title: "" });
       this.active = "";
-      await this.page("Page.enable", {}, left());
       await this.page("Runtime.enable", {}, left());
+      await this.mark(sessionId, left());
       await this.page("Page.addScriptToEvaluateOnNewDocument", { source: ONE_TAB_JS }, left());
       if (!shown) {
         // THE HEADLESS SHAPE STATES ITS VIEWPORT, the headed one HAS it (2026-12-23). An override
@@ -1140,6 +1155,45 @@ class Browser {
       }
       throw error;
     }
+  }
+
+  /** The mark (MARK_JS) in every document this session will show, before its first script, and in
+   * every frame that gets a process of its own. It throws when the browser refuses: the caller
+   * then does not open the page. */
+  mark(sessionId, timeoutMs) {
+    const send = (method, params) => this.cdp.send(method, params, sessionId, timeoutMs);
+    return Promise.all([
+      send("Page.enable", {}),
+      send("Page.addScriptToEvaluateOnNewDocument", { source: MARK_JS }),
+      send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true, filter: [{ type: "iframe" }] }),
+    ]);
+  }
+
+  /** A page or a frame that waits before its first script (Target.setAutoAttach): it gets the mark
+   * and goes on. The go-ahead is sent behind the mark and not after its answer, because a waiting
+   * tab answers nothing and the page that opened it stands still with it; the browser takes them
+   * in this order. The launch has already shown that this browser takes the mark. A page this
+   * driver is opening itself is marked on the session that drives it, before it goes anywhere. */
+  async onWaiting({ sessionId, targetInfo }) {
+    if (!this.cdp) return;
+    const ours = targetInfo.type === "page" && this.isOurs(targetInfo);
+    try {
+      await Promise.all([ours ? null : this.mark(sessionId, 5000), this.cdp.send("Runtime.runIfWaitingForDebugger", {}, sessionId, 5000)]);
+      if (ours) await this.cdp?.send("Target.detachFromTarget", { sessionId }, undefined, 5000);
+    } catch (error) {
+      // A tab the one-tab rule has closed meanwhile ends here too, and that is no news.
+      if (targetInfo.type === "iframe") log(`a frame could not be marked as an agent's: ${error.message}`);
+      if (!ours) this.cdp?.send("Target.closeTarget", { targetId: targetInfo.targetId }, undefined, 5000).catch(() => undefined);
+    }
+  }
+
+  /** The launch's own tab, a jar's page, or the page of a jar being opened right now. */
+  isOurs(info) {
+    if (!this.session || info.targetId === this.targetId) return true;
+    for (const page of this.pages.values()) {
+      if (page.targetId === info.targetId) return true;
+    }
+    return this.jarPagesOpening.has(String(info.browserContextId ?? ""));
   }
 
   page(method, params = {}, timeoutMs) {
@@ -1289,15 +1343,17 @@ class Browser {
     // Recorded BEFORE the create: its targetCreated event arrives first (issue #16).
     this.jarPagesOpening.add(String(browserContextId));
     let created;
+    let sessionId;
     try {
       created = await this.cdp.send("Target.createTarget", { url: "about:blank", browserContextId }, undefined, opRemaining(10000));
+      ({ sessionId } = await this.cdp.send("Target.attachToTarget", { targetId: created.targetId, flatten: true }, undefined, opRemaining(10000)));
+      await this.mark(sessionId, opRemaining(10000));
     } catch (error) {
       this.jarPagesOpening.delete(String(browserContextId));
+      await this.cdp?.send("Target.disposeBrowserContext", { browserContextId }, undefined, 5000).catch(() => undefined);
       throw error;
     }
-    const { sessionId } = await this.cdp.send("Target.attachToTarget", { targetId: created.targetId, flatten: true }, undefined, opRemaining(10000));
     const setup = (method, params = {}) => this.cdp.send(method, params, sessionId).catch(() => undefined);
-    await setup("Page.enable");
     await setup("Runtime.enable");
     await setup("Page.addScriptToEvaluateOnNewDocument", { source: ONE_TAB_JS });
     if (!this.shown) {
@@ -1316,6 +1372,10 @@ class Browser {
 
   onEvent(message) {
     const { method, params, sessionId } = message;
+    if (method === "Target.attachedToTarget" && params.waitingForDebugger) {
+      this.onWaiting(params);
+      return;
+    }
     if (method === "Target.targetCreated" && this.session && params.targetInfo.type === "page" && params.targetInfo.targetId !== this.targetId) {
       // A jar's own page is ours and stays. Any OTHER second page is the one-tab
       // rule's: close it, and open its address in the tab the agent and the person
