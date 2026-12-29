@@ -1566,6 +1566,7 @@ export const OPS = {
   },
   async stop() {
     await browser.close();
+    browser.forgetPages();
     return { running: false };
   },
 };
