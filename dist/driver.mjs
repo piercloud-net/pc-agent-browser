@@ -1240,7 +1240,7 @@ const FOCUS_JS = (ref, clear) => `(() => {
 const CAPTURE_LATE_MS = 3000;
 /** No picture at all by then means the graphics hang: the frame on the screen comes at once from a page that still draws. */
 const NO_PICTURE_MS = 15_000;
-/** So long after a fresh browser every answer says that there was one: a chat that had a page in the old one may not
+/** So long after a fresh browser (or a crash) every answer says that there was one: a chat that had a page in the old one may not
  * have asked for it. */
 const FRESH_TOLD_MS = 600_000;
 /** The JPEG quality of the live view. */
@@ -1484,6 +1484,7 @@ class Browser {
           // A load that was in flight is over too: nothing is coming to load.
           this.releaseLoadWaiters();
           log(`the browser exited: ${reason}`);
+          this.fresh = { why: "died", at: Date.now() };
           this.child = null;
           this.cdp = null;
           this.session = null;
@@ -2220,12 +2221,11 @@ export const OPS = {
       const broken = await browser.broken();
       const why = restart === true && browser.cdp ? "asked" : broken;
       // By itself only while no jar is open: a jar's sign-ins would go with the old browser, so that is asked for.
-      if (why === "asked" || (why && browser.pages.size < 2)) {
-        restarted = await within(browser.restart(why), "starting a fresh browser");
-        // The jar this call is for went with the old browser.
-        if (String(context ?? "").trim() !== "") await within(browser.openContext({ name: context }), "opening the jar again");
-      }
+      if (why === "asked" || (why && browser.pages.size < 2)) restarted = await within(browser.restart(why), "starting a fresh browser");
       await within(browser.start(), "starting the browser");
+      // The jar this call is for went with the old browser, replaced or crashed: never the default page instead.
+      const jar = String(context ?? "").trim();
+      if (jar !== "" && browser.active !== jar) await within(browser.openContext({ name: jar }), "opening the jar again");
       const load = browser.waitLoad(left());
       // An address that answers with a file loads no page: the download beginning is the answer.
       download = browser.downloads.next(browser.active);
