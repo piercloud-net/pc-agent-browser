@@ -490,7 +490,15 @@ class Browser {
     this.pages = new Map();
     this.active = "";
     // Files a page hands over (src/downloads.ts). Its calls are the browser's own, not a page's.
-    this.downloads = new Downloads((method, params) => (this.cdp ? this.cdp.send(method, params, undefined, 10000) : Promise.reject(new Error("the browser is not running"))));
+    // A download event names a frame and never a jar, so what the browser says of its contexts,
+    // sessions and frames is kept here: context id -> jar, session -> jar, frame -> jar.
+    this.contextJars = new Map<string, string>();
+    this.sessionJars = new Map<string, string>();
+    this.frameJars = new Map<string, string>();
+    this.downloads = new Downloads(
+      (method, params) => (this.cdp ? this.cdp.send(method, params, undefined, 10000) : Promise.reject(new Error("the browser is not running"))),
+      () => [...this.contextJars.keys()],
+    );
   }
 
   async start() {
@@ -644,6 +652,7 @@ class Browser {
       // Downloads go through this process, never straight into SHARE (src/downloads.ts). A browser
       // that will not take that setting saves nothing at all.
       this.downloads.reset();
+      for (const known of [this.contextJars, this.sessionJars, this.frameJars]) known.clear();
       await this.downloads.allow().catch(async (error) => {
         log(`downloads stay off: ${error?.message ?? error}`);
         await cdp.send("Browser.setDownloadBehavior", { behavior: "deny" }, undefined, left()).catch(() => undefined);
@@ -859,7 +868,9 @@ class Browser {
       for (const info of targetInfos) {
         if (info.type === "page" && info.browserContextId === contextId) await this.cdp.send("Target.closeTarget", { targetId: info.targetId }).catch(() => undefined);
       }
+      this.downloads.gone(name);
       await this.cdp.send("Target.disposeBrowserContext", { browserContextId: contextId }).catch((error) => log(`the browser refused to dispose ${name}: ${error.message}`));
+      this.contextJars.delete(contextId);
     }
     this.pages.delete(name);
     if (this.active === name) this.usePage("");
@@ -896,6 +907,7 @@ class Browser {
     const { browserContextId } = await this.cdp.send("Target.createBrowserContext", { disposeOnDetach: false }, undefined, opRemaining(10000));
     // Recorded BEFORE the create: its targetCreated event arrives first (issue #16).
     this.jarPagesOpening.add(String(browserContextId));
+    this.contextJars.set(String(browserContextId), wanted);
     let created;
     let sessionId;
     try {
@@ -904,6 +916,7 @@ class Browser {
       await this.mark(sessionId, opRemaining(10000));
     } catch (error) {
       this.jarPagesOpening.delete(String(browserContextId));
+      this.contextJars.delete(String(browserContextId));
       await this.cdp?.send("Target.disposeBrowserContext", { browserContextId }, undefined, 5000).catch(() => undefined);
       throw error;
     }
@@ -926,9 +939,32 @@ class Browser {
     return { name: wanted, browserContextId, created: true };
   }
 
+  /** Which jar a frame belongs to: a tab, popup or framed process says its context when this driver is
+   * attached to it, and a frame inside one is announced on that one's session. */
+  noteFrame(method, params, sessionId) {
+    let frame = "";
+    let jar: string | undefined;
+    if (method === "Target.attachedToTarget") {
+      frame = params.targetInfo.targetId;
+      jar = this.contextJars.get(String(params.targetInfo.browserContextId ?? "")) ?? "";
+      this.sessionJars.set(params.sessionId, jar);
+    } else if (method === "Target.detachedFromTarget") {
+      this.sessionJars.delete(params.sessionId);
+    } else if (method === "Page.frameAttached" || method === "Page.frameNavigated") {
+      frame = params.frameId ?? params.frame.id;
+      jar = this.sessionJars.get(sessionId);
+    }
+    if (frame === "" || jar === undefined) return;
+    this.frameJars.delete(frame);
+    this.frameJars.set(frame, jar);
+    // A page may make frames without end; the oldest are forgotten.
+    if (this.frameJars.size > 5000) this.frameJars.delete(this.frameJars.keys().next().value);
+  }
+
   onEvent(message) {
     const { method, params, sessionId } = message;
-    if (this.downloads.onEvent(method, params)) return;
+    this.noteFrame(method, params, sessionId);
+    if (this.downloads.onEvent(method, params, this.frameJars.get(params?.frameId) ?? null)) return;
     if (method === "Target.attachedToTarget" && params.waitingForDebugger) {
       this.onWaiting(params);
       return;
@@ -1140,7 +1176,7 @@ async function settle(after) {
   // A click or a key may start a navigation: wait briefly for its load, never
   // for long, then report where the page is.
   await Promise.race([browser.waitLoad(4000), new Promise((resolve) => setTimeout(resolve, after))]);
-  await browser.downloads.brief(4000);
+  await browser.downloads.brief(4000, browser.active);
   await browser.refreshPage();
 }
 
@@ -1150,7 +1186,7 @@ function pageState(extra = {}) {
   const state = { url: browser.url, title: browser.title, sandbox: browser.sandbox, context: browser.active, ...extra };
   const dialog = browser.takeDialog();
   if (dialog) state.dialog = dialog;
-  const downloads = browser.downloads.take();
+  const downloads = browser.downloads.take(browser.active);
   if (downloads.length > 0) state.downloads = downloads;
   return state;
 }
@@ -1261,7 +1297,7 @@ export const OPS = {
       await within(browser.start(), "starting the browser");
       const load = browser.waitLoad(left());
       // An address that answers with a file loads no page: the download beginning is the answer.
-      const file = browser.downloads.next().then(() => browser.downloads.brief(4000));
+      const file = browser.downloads.next(browser.active).then(() => browser.downloads.brief(4000, browser.active));
       const answer = await browser.page("Page.navigate", { url: checked.url }, Math.min(NAV_TIMEOUT_MS, left()));
       // ERR_ABORTED is a navigation another one replaced (a click still landing,
       // a redirect the page made itself): wait for whatever loads, then say where

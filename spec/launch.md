@@ -91,9 +91,12 @@ its `--setenv` block and its archive):
 * `PC_BROWSER_PROFILE` — the profile directory (0700, persistent, not in a swept root).
 * `PC_BROWSER_SHARE` — the one folder the browser user and the agent share. A file a page hands over ends up here: the
   browser saves it in `<profile>/incoming-files`, and the driver copies it over as a new file when it is whole
-  (`src/downloads.ts`). An answer names each running download, and each finished one once, in `downloads`.
+  (`src/downloads.ts`). An answer names each running download, and each finished one once, in `downloads`: those of its
+  own jar only, and `context` says which. A file a person downloads while they drive the browser by hand ends up here
+  too, where the agent can read it, so whoever offers a person that must say so.
 * `PC_BROWSER_DOWNLOAD_MAX_FILES` (50), `PC_BROWSER_DOWNLOAD_MAX_MIB` (2048), `PC_BROWSER_DOWNLOAD_RESERVE_MIB` (2048)
   (optional) — how many files and how much `PC_BROWSER_SHARE` may hold, and the disk space that stays free.
+* `PC_BROWSER_DOWNLOAD_STALL_S` (60, optional) — a download of which nothing arrives for that long is given up.
 * `PC_BROWSER_XKB_DIR` (optional) — the keymap data, when it is not at the server's
   `<prefix>/share/X11/xkb`.
 * `PC_BROWSER_SCREEN_WIDTH` / `PC_BROWSER_SCREEN_HEIGHT` (optional) — the screen's size; the

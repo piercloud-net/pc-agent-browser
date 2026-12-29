@@ -26,7 +26,7 @@
       "slice": "required",
       "args": {},
       "result": ["running", "sandbox", "url", "title", "screencast", "seq", "memory", "display", "screen", "contexts", "downloads"],
-      "note": "memory is the driver's own cgroup reading (memory.current/high/max); display is the screen the browser is on (\":N\" when this driver started its own X server, \"\" when it has no display) and screen is that server's size; contexts is the ledger's rows, least-recently-used last; downloads is every file a page handed over: {name, from, state: running|done|failed, received, total, path when done, why when failed}. The answers of the page ops carry downloads too, when there is news: each running one, and each finished one once"
+      "note": "memory is the driver's own cgroup reading (memory.current/high/max); display is the screen the browser is on (\":N\" when this driver started its own X server, \"\" when it has no display) and screen is that server's size; contexts is the ledger's rows, least-recently-used last; downloads is every file a page handed over: {name, from, context: the jar whose page handed it over (null when the browser did not say), state: running|done|failed, received, total, path when done, why when failed}. The answers of the page ops carry downloads too, when there is news: of the jar that answers, each running one, and each finished one once"
     },
     "start": {
       "slice": "required",

@@ -6,26 +6,31 @@
 //
 // The limits are about the machine's disk: SHARE holds at most DOWNLOAD_MAX_FILES files and
 // DOWNLOAD_MAX_MIB together (deleting files there makes room again), and DOWNLOAD_RESERVE_MIB stays
-// free. A size the site did not announce is checked while it arrives.
+// free. A size the site did not announce is checked while it arrives, and a file that stops arriving
+// gives its place back.
+//
+// A file belongs to the jar whose page handed it over, and only that jar's answers name it.
 import { closeSync, createReadStream, createWriteStream, lstatSync, mkdirSync, readdirSync, rmSync, statfsSync, constants as fsConstants } from "node:fs";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { DOWNLOAD_MAX_FILES, DOWNLOAD_MAX_MIB, DOWNLOAD_RESERVE_MIB, PROFILE, SHARE } from "./config.ts";
+import { DOWNLOAD_MAX_FILES, DOWNLOAD_MAX_MIB, DOWNLOAD_RESERVE_MIB, DOWNLOAD_STALL_S, PROFILE, SHARE } from "./config.ts";
+import { log } from "./log.ts";
 import { openShareFile } from "./share.ts";
 
 const MIB = 1048576;
 /** How many finished downloads are remembered for the next answer. */
 const TOLD_MAX = 20;
 
-/** A site's file name as one plain name: no path, no control characters, no leading dot, and short
- * enough for any filesystem with its ending kept. */
+/** A site's file name as one plain name: no path, no character that ends a line, hides or turns the
+ * text around it, no leading dot, and short enough for any filesystem with its ending kept. A site may
+ * send a name of any length, so it is cut before anything counts its bytes. */
 export function safeName(suggested) {
   const last = String(suggested ?? "").split(/[\/\\]/).pop() ?? "";
-  const clean = last.replace(/[\u0000-\u001f\u007f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "").trim().replace(/^\.+/, "");
+  const clean = last.replace(/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\u061c\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]/gu, "").trim().replace(/^\.+/, "");
   if (clean === "") return "download";
   const dot = clean.lastIndexOf(".");
   const ending = dot > 0 && clean.length - dot <= 12 ? clean.slice(dot) : "";
-  let stem = ending === "" ? clean : clean.slice(0, dot);
+  let stem = [...(ending === "" ? clean : clean.slice(0, dot)).slice(0, 400)].slice(0, 200).join("");
   while (Buffer.byteLength(stem + ending) > 200) stem = [...stem].slice(0, -1).join("");
   return stem + ending;
 }
@@ -38,25 +43,44 @@ export function numbered(name, n) {
 }
 
 /** Why this download may not go on, or "" when it may. Every size in bytes. The room asked for is the
- * file twice, because the copy into SHARE exists beside the saved file for a moment. */
-export function downloadRefusal({ size, received = 0, files, held, free }, limits = { files: DOWNLOAD_MAX_FILES, bytes: DOWNLOAD_MAX_MIB * MIB, reserve: DOWNLOAD_RESERVE_MIB * MIB }) {
+ * file twice, because the copy into SHARE exists beside the saved file for a moment; `coming` is the
+ * same room for the other files still on their way. */
+export function downloadRefusal({ size, received = 0, files, held, free, coming = 0, running = 0 }, limits = { files: DOWNLOAD_MAX_FILES, bytes: DOWNLOAD_MAX_MIB * MIB, reserve: DOWNLOAD_RESERVE_MIB * MIB }) {
   const whole = Math.max(Number(size) || 0, Number(received) || 0);
-  if (files >= limits.files) return `the folder for downloads already holds ${files} files; delete the ones you no longer need`;
-  if (held + whole > limits.bytes) return `the folder for downloads holds at most ${Math.round(limits.bytes / MIB)} MiB and this would go over it; delete what you no longer need`;
-  if (free - (whole - (Number(received) || 0)) - whole < limits.reserve) return "there is not enough free disk space on this machine for it";
+  const others = running > 0 ? ` (${running} still on the way counted in)` : "";
+  if (files >= limits.files) return `the folder for downloads already holds ${files} files${others}; delete the ones you no longer need`;
+  if (held + whole > limits.bytes) return `the folder for downloads holds at most ${Math.round(limits.bytes / MIB)} MiB and this would go over it${others}; delete what you no longer need`;
+  if (free - coming - (whole - (Number(received) || 0)) - whole < limits.reserve) return "there is not enough free disk space on this machine for it";
   return "";
 }
 
-type Download = { guid: string; name: string; from: string; state: "running" | "done" | "failed"; received: number; total: number; path?: string; why?: string; told: boolean };
+/** Where a file came from, as a host: a file a page made itself (blob:) came from that page. */
+export function hostOf(url) {
+  try {
+    const { host, origin } = new URL(url);
+    return host || (origin === "null" ? "" : new URL(origin).host);
+  } catch {
+    return "";
+  }
+}
+
+/** `jar` is the name of the jar whose page handed it over ("" is the profile's own tab), null when the
+ * browser did not say. `moved` is when bytes last arrived; `waited` that an answer has already waited. */
+type Download = { guid: string; name: string; from: string; jar: string | null; state: "running" | "done" | "failed"; received: number; total: number; path?: string; why?: string; told: boolean; moved: number; copying: boolean; waited: boolean };
 
 export class Downloads {
   incoming = join(PROFILE, "incoming-files");
   all = new Map<string, Download>();
-  waiters: Array<() => void> = [];
+  waiters: Array<{ jar: string; resolve: () => void }> = [];
+  watch;
   send;
+  jars;
 
-  constructor(send) {
+  /** `send` speaks to the browser itself; `jars` names the browser contexts that are open besides the
+   * profile's own. */
+  constructor(send, jars = () => []) {
     this.send = send;
+    this.jars = jars;
   }
 
   /** An empty folder of the browser's own, and Chromium told to save there under a name it makes up.
@@ -101,31 +125,34 @@ export class Downloads {
   refusal(one: Download) {
     try {
       const { files, held } = this.held();
-      const disk = statfsSync(SHARE);
-      return downloadRefusal({ size: one.total, received: one.received, files: files - 1, held: held - Math.max(one.total, one.received), free: disk.bavail * disk.bsize });
+      const free = Math.min(...[SHARE, this.incoming].map((dir) => statfsSync(dir)).map((disk) => disk.bavail * disk.bsize));
+      const others = [...this.all.values()].filter((other) => other !== one && other.state === "running");
+      const coming = others.reduce((sum, other) => sum + 2 * Math.max(other.total, other.received) - other.received, 0);
+      return downloadRefusal({ size: one.total, received: one.received, files: files - 1, held: held - Math.max(one.total, one.received), free, coming, running: others.length });
     } catch (error) {
       return `the folder for downloads could not be read: ${error.message}`;
     }
   }
 
-  onEvent(method, params) {
+  onEvent(method, params, jar: string | null = null) {
     if (method === "Browser.downloadWillBegin") {
-      let from = "";
-      try {
-        from = new URL(params.url).host;
-      } catch {
-        // a blob: or data: address has no host to name
-      }
-      const one: Download = { guid: String(params.guid), name: safeName(params.suggestedFilename), from, state: "running", received: 0, total: 0, told: false };
+      const one: Download = { guid: String(params.guid), name: safeName(params.suggestedFilename), from: hostOf(params.url), jar, state: "running", received: 0, total: 0, told: false, moved: Date.now(), copying: false, waited: false };
       this.all.set(one.guid, one);
       const why = this.refusal(one);
       if (why !== "") this.cancel(one, why);
-      this.wake();
+      this.wake(one);
+      this.watchStalled();
       return true;
     }
     if (method !== "Browser.downloadProgress") return false;
     const one = this.all.get(String(params.guid));
-    if (!one || one.state !== "running") return true;
+    if (!one || one.state !== "running") {
+      // Given up here and still arriving there: the browser is told again, or it writes on until the
+      // disk is full.
+      if (params.state === "inProgress") void this.stop(String(params.guid));
+      return true;
+    }
+    if ((Number(params.receivedBytes) || 0) > one.received) one.moved = Date.now();
     one.received = Number(params.receivedBytes) || 0;
     one.total = Number(params.totalBytes) || 0;
     if (params.state === "canceled") {
@@ -141,7 +168,39 @@ export class Downloads {
 
   cancel(one: Download, why: string) {
     this.end(one, "failed", why);
-    Promise.resolve(this.send("Browser.cancelDownload", { guid: one.guid })).catch(() => undefined).then(() => this.drop(one));
+    void this.stop(one.guid).then(() => this.drop(one));
+  }
+
+  /** The browser stops it. Chromium looks for a download only in the context the call names, and in
+   * the profile's own when it names none, so every open one is asked. */
+  async stop(guid: string) {
+    const asked = [undefined, ...this.jars()].map((browserContextId) => this.send("Browser.cancelDownload", { guid, ...(browserContextId ? { browserContextId } : {}) }));
+    const answers = await Promise.allSettled(asked);
+    if (answers.every((answer) => answer.status === "rejected")) log(`a download was not stopped: ${(answers[0] as PromiseRejectedResult).reason?.message ?? "no answer"}`);
+  }
+
+  /** A file of which nothing has arrived for DOWNLOAD_STALL_S gives its place back. */
+  watchStalled() {
+    if (this.watch) return;
+    this.watch = setInterval(() => {
+      const running = [...this.all.values()].filter((one) => one.state === "running");
+      for (const one of running) {
+        if (!one.copying && Date.now() - one.moved > DOWNLOAD_STALL_S * 1000) this.cancel(one, `nothing of it arrived for ${DOWNLOAD_STALL_S} seconds`);
+      }
+      if (running.length > 0) return;
+      clearInterval(this.watch);
+      this.watch = undefined;
+    }, Math.min(5000, DOWNLOAD_STALL_S * 500));
+    this.watch.unref();
+  }
+
+  /** A jar that was closed: its files stop, and nobody is left to be told of them. */
+  gone(jar: string) {
+    for (const one of [...this.all.values()]) {
+      if (one.jar !== jar) continue;
+      if (one.state === "running" && !one.copying) this.cancel(one, "its jar was closed");
+      this.all.delete(one.guid);
+    }
   }
 
   drop(one: Download) {
@@ -150,6 +209,7 @@ export class Downloads {
 
   async deliver(one: Download) {
     const saved = join(this.incoming, one.guid);
+    one.copying = true;
     try {
       for (let n = 1; ; n += 1) {
         const target = openShareFile(numbered(one.name, n), fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL, 0o660);
@@ -182,42 +242,50 @@ export class Downloads {
     if (why !== "") one.why = why;
     const over = [...this.all.values()].filter((entry) => entry.state !== "running");
     for (const old of over.slice(0, Math.max(0, over.length - TOLD_MAX))) this.all.delete(old.guid);
-    this.wake();
+    this.wake(one);
   }
 
-  wake() {
+  /** A file the browser gave no page for is everybody's news: better told twice over than never. */
+  concerns(one: Download, jar: string) {
+    return one.jar === jar || one.jar === null;
+  }
+
+  wake(one: Download) {
     const waiters = this.waiters;
-    this.waiters = [];
-    for (const resolve of waiters) resolve();
+    this.waiters = waiters.filter((waiter) => !this.concerns(one, waiter.jar));
+    for (const waiter of waiters) if (this.concerns(one, waiter.jar)) waiter.resolve();
   }
 
-  /** The next thing that happens to a download: one begins, or one ends. */
-  next(): Promise<void> {
-    return new Promise((resolve) => this.waiters.push(resolve));
+  /** The next thing that happens to a download of this jar: one begins, or one ends. */
+  next(jar: string): Promise<void> {
+    return new Promise((resolve) => this.waiters.push({ jar, resolve }));
   }
 
-  /** Most files are whole in a moment: wait for the running ones, never longer than ms. */
-  async brief(ms: number) {
+  /** Most files are whole in a moment: wait for this jar's running ones, never longer than ms, and for
+   * each file in one answer only. */
+  async brief(ms: number, jar: string) {
     const until = Date.now() + ms;
-    while ([...this.all.values()].some((one) => one.state === "running") && Date.now() < until) {
+    const running = () => [...this.all.values()].filter((one) => one.state === "running" && !one.waited && this.concerns(one, jar));
+    while (running().length > 0 && Date.now() < until) {
       let timer;
-      await Promise.race([this.next(), new Promise((resolve) => (timer = setTimeout(resolve, until - Date.now())))]);
+      await Promise.race([this.next(jar), new Promise((resolve) => (timer = setTimeout(resolve, until - Date.now())))]);
       clearTimeout(timer);
     }
+    for (const one of running()) one.waited = true;
   }
 
   view(one: Download) {
-    const { name, from, state, received, total, path, why } = one;
-    return { name, from, state, received, total, ...(path ? { path } : {}), ...(why ? { why } : {}) };
+    const { name, from, jar, state, received, total, path, why } = one;
+    return { name, from, context: jar, state, received, total, ...(path ? { path } : {}), ...(why ? { why } : {}) };
   }
 
   list() {
     return [...this.all.values()].map((one) => this.view(one));
   }
 
-  /** For the next answer: every running one, and each finished one once. */
-  take() {
-    const news = [...this.all.values()].filter((one) => one.state === "running" || !one.told);
+  /** For the next answer of this jar: every running one, and each finished one once. */
+  take(jar: string) {
+    const news = [...this.all.values()].filter((one) => this.concerns(one, jar) && (one.state === "running" || !one.told));
     for (const one of news) if (one.state !== "running") one.told = true;
     return news.map((one) => this.view(one));
   }

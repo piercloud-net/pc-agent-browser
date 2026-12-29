@@ -125,6 +125,9 @@ PY
 node conformance/run.mjs --subject "node bin/pc-browser.mjs subject" >/dev/null \
   || fail 'bin/pc-browser.mjs subject disagrees with conformance/cases.json: this build is behind the contract it ships'
 
+# 2d. Files a page hands over, against the events a browser sends.
+node --no-warnings tools/downloads-check.mjs >/dev/null || fail 'tools/downloads-check.mjs is red: src/downloads.ts keeps a promise less'
+
 # 3. The subject protocol is answerable AND the harness can see a difference
 #    (issue #7, step 1). The first line proves a consumer can be graded over the
 #    wire at all; the loop proves the grading DISCRIMINATES -- a harness that says

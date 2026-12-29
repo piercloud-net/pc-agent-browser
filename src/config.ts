@@ -54,6 +54,8 @@ export const SHARE = process.env.PC_BROWSER_SHARE || "/srv/pc-browser-share";
 export const DOWNLOAD_MAX_FILES = Number(process.env.PC_BROWSER_DOWNLOAD_MAX_FILES) || 50;
 export const DOWNLOAD_MAX_MIB = Number(process.env.PC_BROWSER_DOWNLOAD_MAX_MIB) || 2048;
 export const DOWNLOAD_RESERVE_MIB = Number(process.env.PC_BROWSER_DOWNLOAD_RESERVE_MIB) || 2048;
+// How long a download may stand still before it is given up.
+export const DOWNLOAD_STALL_S = Number(process.env.PC_BROWSER_DOWNLOAD_STALL_S) || 60;
 export const WIDTH = 1280;
 export const HEIGHT = 800;
 // THE SCREEN THE BROWSER HAS TO ITSELF (2026-12-23, the headed launch shape). The window
