@@ -487,9 +487,9 @@ class Browser {
     // starts, when the shape is "screen". null means the browser is on the display it was
     // given, or headless.
     this.screen = new Screen();
-    /** The graphics process this browser started with, and whether it still gives pictures (broken()). */
+    /** The graphics process this browser started with, and whether a page gave no picture or no answer in time (broken()). */
     this.graphics = null;
-    this.blind = false;
+    this.hung = false;
     /** The last fresh browser that took the place of one with pages in it (restart()). */
     this.fresh = null;
     // What a page would see: "the browser has a display" is a fact the ops report and the
@@ -650,7 +650,7 @@ class Browser {
       this.targetId = null;
       this.session = null;
       this.graphics = null;
-      this.blind = false;
+      this.hung = false;
       this.stderrTail = stderr;
       exited.then((exit) => {
         const reason = exitReason(stderr, exit);
@@ -1200,7 +1200,7 @@ class Browser {
    * pages opened after that draw nothing or take 25 s for everything (measured on a piercloud, 2026-12-29). */
   async broken() {
     if (!this.cdp) return "";
-    if (this.blind) return "no-picture";
+    if (this.hung) return "hung";
     const now = await this.graphicsPid().catch(() => undefined);
     if (now === undefined) return "";
     this.graphics ??= now;
@@ -1505,7 +1505,7 @@ export const OPS = {
     let timer;
     const none = new Promise((_, reject) => {
       timer = setTimeout(() => {
-        browser.blind = true;
+        browser.hung = true;
         reject(new Error("the browser draws nothing on this page any more"));
       }, opRemaining(NO_PICTURE_MS));
     });
@@ -1593,7 +1593,10 @@ async function handle(line, receivedAt = Date.now()) {
     });
     out({ id, ok: true, result: await Promise.race([work, budget]) });
   } catch (error) {
-    out({ id, ok: false, error: String(error?.message ?? error).slice(0, 1000) });
+    const said = String(error?.message ?? error);
+    // A page that answers nothing keeps the next address waiting too (measured on a piercloud, 2026-12-29: 25 s each).
+    if (PAGE_OPS.has(op) && browser.cdp && /timed out|did not answer/.test(said)) browser.hung = true;
+    out({ id, ok: false, error: said.slice(0, 1000) });
   } finally {
     clearTimeout(timer);
     opDeadline = previousDeadline;
