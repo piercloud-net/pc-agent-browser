@@ -22,8 +22,8 @@ export class SecondClient {
   sessions = new Set<string>();
   /** Those on a page of the driver's: attached by the browser, left at once, never spoken of. */
   hidden = new Set<string>();
-  /** The engine's own tabs, closed when it goes. */
-  tabs = new Set<string>();
+  /** The engine's own tabs, by their session, closed when it goes. */
+  tabs = new Map<string, string>();
 
   constructor(cdp, isOurs: (info) => boolean, emit: (message) => void) {
     this.cdp = cdp;
@@ -64,10 +64,11 @@ export class SecondClient {
         return true;
       }
       this.sessions.add(params.sessionId);
-      if (params.targetInfo.type === "page") this.tabs.add(params.targetInfo.targetId);
+      if (params.targetInfo.type === "page") this.tabs.set(params.sessionId, params.targetInfo.targetId);
     } else if (method === "Target.detachedFromTarget") {
       if (this.hidden.delete(params.sessionId)) return true;
       this.sessions.delete(params.sessionId);
+      this.tabs.delete(params.sessionId);
     }
     this.emit({ method, params, ...(sessionId === this.root ? {} : { sessionId }) });
     return true;
@@ -79,7 +80,7 @@ export class SecondClient {
     this.root = "";
     if (this.cdp.second === this) this.cdp.second = null;
     if (root === "") return;
-    await Promise.allSettled([...this.tabs].map((targetId) => this.cdp.send("Target.closeTarget", { targetId }, undefined, 5000)));
+    await Promise.allSettled([...new Set(this.tabs.values())].map((targetId) => this.cdp.send("Target.closeTarget", { targetId }, undefined, 5000)));
     await this.cdp.send("Target.detachFromTarget", { sessionId: root }, undefined, 5000).catch(() => undefined);
   }
 }

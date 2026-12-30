@@ -11,7 +11,8 @@
       { "event": "page", "fields": ["url", "title"] },
       { "event": "frame", "fields": ["seq", "data", "width", "height", "url", "title"] },
       { "event": "exit", "fields": ["code", "signal"] },
-      { "event": "cdp", "fields": ["message"], "note": "only while the cdp op is on: what the browser says to the second program" }
+      { "event": "cdp", "fields": ["message"], "note": "only while the cdp op is on: what the browser says to the second program" },
+      { "event": "cdp-ended", "fields": [], "note": "the browser that the second program was in is gone (it died, was replaced or stopped); the cdp op opens the next one to it" }
     ],
     "refusals": {
       "unknown-op": "{\"ok\": false, \"error\": \"unknown op <name>\"}",
@@ -32,14 +33,15 @@
     },
     "start": {
       "slice": "required",
-      "args": {},
+      "args": { "restart": "boolean, optional: a fresh browser when one runs" },
       "result": "the status result",
       "note": "idempotent: the browser is started once and this answers its status"
     },
     "navigate": {
       "slice": "required",
-      "args": { "url": "string, http or https (a bare host is read as https); about:blank only from about:" },
-      "result": ["url", "title", "sandbox", "dialog"],
+      "args": { "url": "string, http or https (a bare host is read as https); about:blank only from about:", "restart": "boolean, optional: a fresh browser first" },
+      "result": ["url", "title", "sandbox", "dialog", "restarted", "broken"],
+      "note": "restarted is there when the page opened in a fresh browser: {why: asked | graphics (the graphics process died) | hung (a page gave no picture or no answer in time), closed: {pages, jars}, how many were open}. The profile's sign-ins stay, a jar's go with it; so with a jar or a second program's tab open the browser is not replaced by itself, and broken says why it should be. For ten minutes after a fresh browser the other answers of the page ops carry fresh: {why, seconds since}, also after a crash (why: died)",
       "refuses": "file:, chrome:, devtools:, view-source:, javascript:, data: -- the browser is for the web, not for the zone's files or the browser's internals"
     },
     "back": { "slice": "required", "args": {}, "result": ["url", "title"] },
@@ -55,7 +57,7 @@
     "scroll": { "slice": "required", "args": { "x": "integer", "y": "integer", "dx": "integer", "dy": "integer" }, "result": ["url", "title"] },
     "mouse": { "slice": "required", "args": { "type": "click|mouseMoved|mousePressed|mouseReleased", "x": "integer", "y": "integer", "button": "left|right", "clickCount": "1|2" }, "result": ["url", "title"] },
     "insert": { "slice": "required", "args": { "text": "string" }, "result": ["url", "title"] },
-    "screenshot": { "slice": "required", "args": { "quality": "integer 20..90" }, "result": ["data", "mimeType", "width", "height"], "note": "a page that takes seconds for a frame is answered with the frame on the screen" },
+    "screenshot": { "slice": "required", "args": { "quality": "integer 20..90" }, "result": ["data", "mimeType", "width", "height", "late", "broken"], "note": "late is true when the page takes seconds for a frame: the picture is the last one it drew, not a new one. broken is there when the graphics process died since the browser started (graphics): 3D parts may be blank, and the next navigate gets a fresh browser" },
     "screencast": { "slice": "required", "args": { "on": "boolean" }, "result": ["screencast", "running"] },
     "cdp": { "slice": "required", "args": { "on": "boolean" }, "result": ["open", "running"], "note": "a second program in this browser, such as the engine of a live view (spec/launch.md): a browser-level CDP session of its own, over the cdp line and event. On again replaces the one before; off closes its tabs. It can read the profile's sign-ins, so the consumer keeps it from the agent" },
     "forget": { "slice": "required", "args": { "context": "string, optional" }, "result": ["forgotten"], "note": "no context: stop the browser and delete the whole profile -- every jar it held. With a context: dispose that jar alone." },
