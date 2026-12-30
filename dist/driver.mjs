@@ -947,14 +947,14 @@ const WINDOW_NAMES = ["WM_STATE", "_NET_WM_WINDOW_TYPE", "_NET_WM_WINDOW_TYPE_NO
  * only if they exist. A screen without a window manager has none of them: Chrome then uses the answer, atom 0, and the
  * X server's error ends the whole browser. A name lives as long as the server.
  *
- * The answer closes the connection. The caller keeps it until the browser is up: this server ends with its last client. */
+ * It always answers: `problem` says why a name may be missing, and `letGo` closes the connection. The caller keeps it
+ * until the browser is up, also after a problem: this server ends with its last client. */
 export function nameWindows(display, cookie, ms = 2000) {
-  return new Promise((done, failed) => {
+  return new Promise((answer) => {
     const socket = connect(`/tmp/.X11-unix/X${display.slice(1)}`);
     const end = (error) => {
       clearTimeout(timer);
-      socket.destroy();
-      failed(error);
+      answer({ letGo: () => socket.destroy(), problem: error?.message });
     };
     const timer = setTimeout(() => end(new Error("the X server did not answer")), ms);
     const padded = (length) => (length + 3) & ~3;
@@ -998,8 +998,7 @@ export function nameWindows(display, cookie, ms = 2000) {
         left -= 1;
       }
       if (left > 0) return;
-      clearTimeout(timer);
-      done(() => socket.destroy());
+      end();
     });
   });
 }
@@ -1219,12 +1218,14 @@ class Screen {
       setTimeout(() => rejectTimeout(new Error(`the X server did not answer within ${Math.round((deadline - Date.now()) / 1000)} s${this.stderr ? `: ${stderrSnippet(this.stderr)}` : ""}`)), Math.max(1, deadline - Date.now()));
     });
     try {
-      this.display = await Promise.race([ready, timer]);
-      this.letGo = await nameWindows(this.display, cookie).catch((error) => {
-        log(`a page that is filmed may end the browser: ${error.message}`);
-        return () => undefined;
-      });
-      return this.display;
+      const display = await Promise.race([ready, timer]);
+      this.display = display;
+      const { letGo, problem } = await nameWindows(display, cookie);
+      if (problem) log(`a page that is filmed may end the browser: ${problem}`);
+      // Without this, the empty name would start the browser with no screen at all.
+      if (this.child !== child) throw new Error("the X server ended before the browser started");
+      this.letGo = letGo;
+      return display;
     } catch (error) {
       this.stop();
       throw error;

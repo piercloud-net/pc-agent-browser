@@ -229,12 +229,14 @@ class Screen {
       setTimeout(() => rejectTimeout(new Error(`the X server did not answer within ${Math.round((deadline - Date.now()) / 1000)} s${this.stderr ? `: ${stderrSnippet(this.stderr)}` : ""}`)), Math.max(1, deadline - Date.now()));
     });
     try {
-      this.display = await Promise.race([ready, timer]);
-      this.letGo = await nameWindows(this.display, cookie).catch((error) => {
-        log(`a page that is filmed may end the browser: ${error.message}`);
-        return () => undefined;
-      });
-      return this.display;
+      const display = await Promise.race([ready, timer]);
+      this.display = display;
+      const { letGo, problem } = await nameWindows(display, cookie);
+      if (problem) log(`a page that is filmed may end the browser: ${problem}`);
+      // Without this, the empty name would start the browser with no screen at all.
+      if (this.child !== child) throw new Error("the X server ended before the browser started");
+      this.letGo = letGo;
+      return display;
     } catch (error) {
       this.stop();
       throw error;
