@@ -69,7 +69,7 @@ export function checkUrl(raw) {
 /** The reference op table: what schema/ops.json must agree with. */
 export const OP_TABLE = {
   status: [], start: [], navigate: ["url"], back: [], snapshot: [], click: ["ref"], type: ["text"],
-  key: ["key"], scroll: [], mouse: ["type", "x", "y"], insert: ["text"], screenshot: [], screencast: [],
+  key: ["key"], scroll: [], mouse: ["type", "x", "y"], insert: ["text"], screenshot: [], screencast: [], cdp: [],
   forget: [], stop: [], context: ["name"], passkey: ["action"],
 };
 

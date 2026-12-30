@@ -9,7 +9,8 @@
 // free. A size the site did not announce is checked while it arrives, a file that stops arriving gives
 // its place back, and one the browser never spoke of is stopped where it is found (sweep).
 //
-// A file belongs to the jar whose page handed it over, and only that jar's answers name it.
+// A file belongs to the jar whose page handed it over, and only that jar's answers name it. One of a second program's page
+// (src/second.ts) is told to that program, and to nobody else.
 import { closeSync, createReadStream, createWriteStream, lstatSync, mkdirSync, readdirSync, rmSync, statfsSync, constants as fsConstants } from "node:fs";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -17,6 +18,8 @@ import { DOWNLOAD_MAX_FILES, DOWNLOAD_MAX_MIB, DOWNLOAD_RESERVE_MIB, DOWNLOAD_ST
 import { log } from "./log.ts";
 import { openShareFile } from "./share.ts";
 
+/** The "jar" of a second program's files: no jar can be called that. */
+export const SECOND = "\u0000second";
 const MIB = 1048576;
 /** How many finished downloads are remembered for the next answer. */
 const TOLD_MAX = 20;
@@ -68,7 +71,7 @@ export function hostOf(url) {
 
 /** `jar` is the name of the jar whose page handed it over ("" is the profile's own tab), null when the
  * browser did not say. `moved` is when it last got PACE_BYTES further, and `paced` how far that was; `waited` that an answer has already waited. */
-type Download = { guid: string; name: string; from: string; jar: string | null; state: "running" | "done" | "failed"; received: number; total: number; path?: string; why?: string; told: boolean; moved: number; paced: number; copying: boolean; waited: boolean };
+type Download = { guid: string; frame: string; name: string; from: string; jar: string | null; state: "running" | "done" | "failed"; received: number; total: number; path?: string; why?: string; told: boolean; moved: number; paced: number; copying: boolean; waited: boolean };
 
 export class Downloads {
   incoming = join(PROFILE, "incoming-files");
@@ -78,12 +81,14 @@ export class Downloads {
   strangers = new Map<string, number>();
   send;
   jars;
+  tell;
 
   /** `send` speaks to the browser itself; `jars` names the browser contexts that are open besides the
-   * profile's own. */
-  constructor(send, jars = () => []) {
+   * profile's own; `tell` hears of a second program's files, as they begin and as they end. */
+  constructor(send, jars = () => [], tell: (news) => void = () => {}) {
     this.send = send;
     this.jars = jars;
+    this.tell = tell;
   }
 
   /** An empty folder of the browser's own, and Chromium told to save there under a name it makes up.
@@ -146,8 +151,9 @@ export class Downloads {
 
   onEvent(method, params, jar: string | null = null) {
     if (method === "Browser.downloadWillBegin") {
-      const one: Download = { guid: String(params.guid), name: safeName(params.suggestedFilename), from: hostOf(params.url), jar, state: "running", received: 0, total: 0, told: false, moved: Date.now(), paced: 0, copying: false, waited: false };
+      const one: Download = { guid: String(params.guid), frame: String(params.frameId ?? ""), name: safeName(params.suggestedFilename), from: hostOf(params.url), jar, state: "running", received: 0, total: 0, told: false, moved: Date.now(), paced: 0, copying: false, waited: false };
       this.all.set(one.guid, one);
+      this.news(one);
       const why = this.refusal(one);
       if (why !== "") this.cancel(one, why);
       this.wake(one);
@@ -278,6 +284,7 @@ export class Downloads {
   end(one: Download, state: "done" | "failed", why = "") {
     one.state = state;
     if (why !== "") one.why = why;
+    this.news(one);
     const over = [...this.all.values()].filter((entry) => entry.state !== "running");
     for (const old of over.slice(0, Math.max(0, over.length - TOLD_MAX))) this.all.delete(old.guid);
     this.wake(one);
@@ -286,6 +293,10 @@ export class Downloads {
   /** A file the browser gave no page for is everybody's news: better told twice over than never. */
   concerns(one: Download, jar: string) {
     return one.jar === jar || one.jar === null;
+  }
+
+  news(one: Download) {
+    if (one.jar === SECOND) this.tell({ guid: one.guid, frame: one.frame, ...this.view(one), context: null });
   }
 
   wake(one: Download) {

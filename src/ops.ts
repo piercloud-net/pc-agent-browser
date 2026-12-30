@@ -20,6 +20,7 @@ export const OP_ARGS: Record<string, string[]> = {
   insert: ["text"],
   screenshot: [],
   screencast: [],
+  cdp: [],
   forget: ["context"],
   stop: [],
   context: ["name"],

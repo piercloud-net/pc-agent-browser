@@ -42,7 +42,9 @@ import { checkUrl, frameUrlAllowed } from "./url.ts";
 import { MAX_CONTEXTS, CONTEXT_HEADROOM_MIB, nowSeconds, normaliseRow, selectDisposals, readLedger, writeLedger } from "./jars.ts";
 import { memoryGate, memoryCurrent, memoryNote } from "./memory.ts";
 import { giveHollowKey } from "./webauthn.ts";
-import { Downloads } from "./downloads.ts";
+import { SecondClient } from "./second.ts";
+import { Downloads, SECOND } from "./downloads.ts";
+import { nameWindows } from "./atoms.ts";
 
 // The deadline of the request being handled (set in handle(); Infinity when an
 // exported op is called directly by a contract case).
@@ -95,13 +97,14 @@ function writeXauthority(file) {
     buf.writeUInt16BE(value, 0);
     return buf;
   };
-  const field = (text) => {
-    const buf = Buffer.from(String(text), "utf8");
+  const field = (value) => {
+    const buf = Buffer.from(value);
     return Buffer.concat([u16(buf.length), buf]);
   };
   const cookie = randomBytes(16);
   const record = Buffer.concat([u16(65535), field(""), field(""), field("MIT-MAGIC-COOKIE-1"), field(cookie)]);
   writeFileSync(file, record, { mode: 0o600 });
+  return cookie;
 }
 
 /** THE SCREEN THE BROWSER HAS TO ITSELF (src/config.ts, DISPLAY_MODE "screen").
@@ -139,6 +142,8 @@ class Screen {
     this.display = "";
     this.authority = "";
     this.stderr = "";
+    /** Closes this process's own connection to the screen (src/atoms.ts). */
+    this.letGo = () => undefined;
   }
 
   /** Start the screen (idempotent), and hand back \":<n>\" when it answers. */
@@ -162,7 +167,7 @@ class Screen {
     // One authority file per driver process: the mode is applied at creation, and a name that
     // included anything shared would be a name a second browser under the same HOME rewrites.
     this.authority = `${where}/xauthority-${process.pid}`;
-    writeXauthority(this.authority);
+    const cookie = writeXauthority(this.authority);
     // THE SCREEN'S OWN TREE (measured 2026-12-23 in a noble container that had only the
     // browser's tree): an X server needs a keymap, and it compiles it with xkbcomp out of the
     // xkb data beside it. The slice's base image carries neither at the system paths — the
@@ -224,8 +229,14 @@ class Screen {
       setTimeout(() => rejectTimeout(new Error(`the X server did not answer within ${Math.round((deadline - Date.now()) / 1000)} s${this.stderr ? `: ${stderrSnippet(this.stderr)}` : ""}`)), Math.max(1, deadline - Date.now()));
     });
     try {
-      this.display = await Promise.race([ready, timer]);
-      return this.display;
+      const display = await Promise.race([ready, timer]);
+      this.display = display;
+      const { letGo, problem } = await nameWindows(display, cookie);
+      if (problem) log(`a page that is filmed may end the browser: ${problem}`);
+      // Without this, the empty name would start the browser with no screen at all.
+      if (this.child !== child) throw new Error("the X server ended before the browser started");
+      this.letGo = letGo;
+      return display;
     } catch (error) {
       this.stop();
       throw error;
@@ -305,6 +316,8 @@ class Cdp {
     this.pending = new Map();
     this.closed = null;
     this.listeners = new Set();
+    /** The live view's engine, when it has a session of its own (src/second.ts). */
+    this.second = null;
     let buffer = Buffer.alloc(0);
     read.on("data", (chunk) => {
       buffer = Buffer.concat([buffer, chunk]);
@@ -320,11 +333,13 @@ class Cdp {
           continue;
         }
         if (message.id !== undefined && this.pending.has(message.id)) {
-          const { resolve, reject } = this.pending.get(message.id);
+          const { resolve, reject, pass } = this.pending.get(message.id);
           this.pending.delete(message.id);
-          if (message.error) reject(new Error(message.error.message || "CDP error"));
+          if (pass) pass(message.error ? { error: message.error } : { result: message.result ?? {} });
+          else if (message.error) reject(new Error(message.error.message || "CDP error"));
           else resolve(message.result ?? {});
         } else if (message.method) {
+          if (this.second?.onEvent(message)) continue;
           for (const listener of this.listeners) listener(message);
         }
       }
@@ -358,9 +373,21 @@ class Cdp {
     });
   }
 
+  /** One call of the live view's engine: its answer goes back as it came, and it waits as long as the
+   * engine does. */
+  pass(method, params, sessionId, answer) {
+    if (this.closed) return answer({ error: { code: -32000, message: this.closed.message } });
+    const id = this.nextId++;
+    this.pending.set(id, { pass: answer });
+    this.write.write(`${JSON.stringify({ id, method, params, sessionId })}\0`);
+  }
+
   failAll(error) {
     if (!this.closed) this.closed = error;
-    for (const { reject } of this.pending.values()) reject(error);
+    // The exit event says it of a browser that died, but not of one that was replaced or stopped.
+    if (this.second) out({ event: "cdp-ended" });
+    this.second = null;
+    for (const { reject } of this.pending.values()) reject?.(error);
     this.pending.clear();
   }
 }
@@ -446,6 +473,11 @@ const ONE_TAB_JS = `(() => {
 // is not opened, and the flag is never set without the mark.
 const MARK_JS = `try{localStorage.setItem("home-updates.automated","1")}catch(e){}`;
 
+// NO PAGE FILMS ANOTHER ONE. The launch lets a tab be captured without a question, for the live view's engine, whose own
+// page (an address that exists nowhere else) keeps the call. It goes with the mark, so into every tab and every frame, those
+// in a process of their own too.
+const NO_CAPTURE_JS = `if(location.origin!=="https://pi-capture.invalid"&&window.MediaDevices)MediaDevices.prototype.getDisplayMedia=()=>Promise.reject(new DOMException("Permission denied","NotAllowedError"))`;
+
 const KEYS = {
   Enter: { key: "Enter", code: "Enter", keyCode: 13, text: "\r" },
   Tab: { key: "Tab", code: "Tab", keyCode: 9 },
@@ -512,9 +544,15 @@ class Browser {
     this.contextJars = new Map<string, string>();
     this.sessionJars = new Map<string, string>();
     this.frameJars = new Map<string, string>();
+    /** A second program's tab -> the tab that opened it. */
+    this.openers = new Map<string, string>();
     this.downloads = new Downloads(
       (method, params) => (this.cdp ? this.cdp.send(method, params, undefined, 10000) : Promise.reject(new Error("the browser is not running"))),
       () => [...this.contextJars.keys()],
+      (download) => {
+        const opener = this.openers.get(download.frame);
+        if (this.cdp?.second) out({ event: "download", download: { ...download, ...(opener ? { opener } : {}) } });
+      },
     );
   }
 
@@ -575,6 +613,10 @@ class Browser {
     }
     args.push(
       "--remote-debugging-pipe",
+      // What the live view's engine captures its tabs with: the tab whose title carries its marker,
+      // without the question nobody could answer.
+      "--auto-accept-this-tab-capture",
+      "--auto-select-tab-capture-source-by-title=__pi_capture__",
       // With MARK_JS only, never alone.
       "--disable-blink-features=AutomationControlled",
       // A page rendered ahead of the click has no session of ours yet, so no mark.
@@ -673,7 +715,7 @@ class Browser {
       // Downloads go through this process, never straight into SHARE (src/downloads.ts). A browser
       // that will not take that setting saves nothing at all.
       this.downloads.reset();
-      for (const known of [this.contextJars, this.sessionJars, this.frameJars]) known.clear();
+      for (const known of [this.contextJars, this.sessionJars, this.frameJars, this.openers]) known.clear();
       await this.downloads.allow().catch(async (error) => {
         log(`downloads stay off: ${error?.message ?? error}`);
         await cdp.send("Browser.setDownloadBehavior", { behavior: "deny" }, undefined, left()).catch(() => undefined);
@@ -713,6 +755,7 @@ class Browser {
       // NOT startScreencast() here: its two CDP calls are bounded by the request's
       // budget too, and a slow screenshot must not fail the launch (it used to kill
       // the browser and retry it with --no-sandbox). OPS.screencast starts it.
+      this.screen.letGo();
       log(`the browser is up (sandbox ${sandbox ? "on" : "off"})`);
     } catch (error) {
       // A failed launch leaves nothing behind for the --no-sandbox fallback to
@@ -747,6 +790,7 @@ class Browser {
     return Promise.all([
       send("Page.enable", {}),
       send("Page.addScriptToEvaluateOnNewDocument", { source: MARK_JS }),
+      send("Page.addScriptToEvaluateOnNewDocument", { source: NO_CAPTURE_JS }),
       send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true, filter: [{ type: "iframe" }] }),
     ]);
   }
@@ -778,6 +822,19 @@ class Browser {
       if (page.targetId === info.targetId) return true;
     }
     return this.jarPagesOpening.has(String(info.browserContextId ?? ""));
+  }
+
+  /** A page of this driver's, or one that such a page opened: the live view's engine never gets it. */
+  isOursOrFromOurs(info) {
+    return this.isOurs(info) || [...this.pages.values()].some((page) => page.targetId === info.openerId);
+  }
+
+  /** The live view's engine comes (or comes again) and goes. */
+  async second(on) {
+    await this.cdp?.second?.close();
+    if (!on) return;
+    await this.start();
+    await new SecondClient(this.cdp, (info) => info.type === "page" && this.isOursOrFromOurs(info), (message) => out({ event: "cdp", message })).open(opRemaining(10000));
   }
 
   page(method, params = {}, timeoutMs) {
@@ -967,12 +1024,18 @@ class Browser {
     let jar: string | undefined;
     if (method === "Target.attachedToTarget") {
       frame = params.targetInfo.targetId;
-      jar = this.contextJars.get(String(params.targetInfo.browserContextId ?? "")) ?? "";
+      // This driver's mark is on every tab, so it is attached to a second program's too: those files aren't a jar's. A frame
+      // in a process of its own is announced on its page's session.
+      const { targetInfo } = params;
+      const theirs = targetInfo.type === "page" ? this.cdp?.second && !this.isOursOrFromOurs(targetInfo) : this.sessionJars.get(sessionId) === SECOND;
+      jar = theirs ? SECOND : (this.contextJars.get(String(targetInfo.browserContextId ?? "")) ?? "");
       this.sessionJars.set(params.sessionId, jar);
+      if (theirs && targetInfo.openerId) {
+        this.openers.set(frame, targetInfo.openerId);
+        if (this.openers.size > 500) this.openers.delete(this.openers.keys().next().value);
+      }
     } else if (method === "Target.detachedFromTarget") {
       this.sessionJars.delete(params.sessionId);
-    } else if (method === "Page.frameDetached" && params.reason === "remove") {
-      this.frameJars.delete(params.frameId);
     } else if (method === "Page.frameAttached" || method === "Page.frameNavigated") {
       frame = params.frameId ?? params.frame.id;
       jar = this.sessionJars.get(sessionId);
@@ -993,7 +1056,8 @@ class Browser {
   onEvent(message) {
     const { method, params, sessionId } = message;
     this.noteFrame(method, params, sessionId);
-    if (this.downloads.onEvent(method, params, this.frameJars.get(params?.frameId) ?? null)) return;
+    // Of a frame nobody knows, every jar of the ops is told, but not while the file may be a second program's.
+    if (this.downloads.onEvent(method, params, this.frameJars.get(params?.frameId) ?? (this.cdp?.second ? SECOND : null))) return;
     if (method === "Target.attachedToTarget" && params.waitingForDebugger) {
       this.onWaiting(params);
       return;
@@ -1013,6 +1077,8 @@ class Browser {
       // in it answered "Session with given id not found". A jar mid-open is a fact
       // this process knows and the event does not, so it is recorded before the call.
       if (this.jarPagesOpening.has(String(extra.browserContextId ?? ""))) return;
+      // A tab of the live view's engine, or one that its page opened.
+      if (this.cdp.second && !this.isOursOrFromOurs(extra)) return;
       this.cdp.send("Target.closeTarget", { targetId: extra.targetId }).catch(() => undefined);
       const checked = checkUrl(extra.url);
       if (checked.url && checked.url !== "about:blank") this.page("Page.navigate", { url: checked.url }).catch(() => undefined);
@@ -1385,8 +1451,9 @@ export const OPS = {
     const opened = await browser.openContext(args);
     return { ...opened, url: browser.url, title: browser.title, context: browser.active, contexts: await browser.ledgerView() };
   },
-  async start() {
-    await browser.start();
+  async start({ restart } = {}) {
+    if (restart === true && browser.cdp) await browser.restart("asked");
+    else await browser.start();
     return OPS.status();
   },
   async navigate({ url, restart, context }) {
@@ -1409,8 +1476,9 @@ export const OPS = {
     try {
       const broken = await browser.broken();
       const why = restart === true && browser.cdp ? "asked" : broken;
-      // By itself only while no jar is open: a jar's sign-ins would go with the old browser, so that is asked for.
-      if (why === "asked" || (why && browser.pages.size < 2)) {
+      // By itself only while no jar and no tab of a second program is open: a jar's sign-ins or what somebody typed
+      // there would go with the old browser, so that is asked for.
+      if (why === "asked" || (why && browser.pages.size < 2 && !browser.cdp?.second?.tabs.size)) {
         // The jar this call is for (named, or the one in use) goes with the old browser: it is opened again, empty,
         // and never the default page instead.
         const jar = String(context ?? "").trim() || browser.active;
@@ -1564,6 +1632,10 @@ export const OPS = {
     browser.title = "";
     return { forgotten: true };
   },
+  async cdp({ on }) {
+    await browser.second(Boolean(on));
+    return { open: Boolean(on), running: browser.cdp !== null };
+  },
   async stop() {
     await browser.close();
     browser.forgetPages();
@@ -1643,6 +1715,8 @@ export function main() {
   const lines = createInterface({ input: process.stdin });
   lines.on("line", (line) => {
     if (line.trim() === "") return;
+    // The engine's own words don't stand in the ops' line: a page op may take seconds.
+    if (line.startsWith('{"cdp":')) return void browser.cdp?.second?.take(JSON.parse(line).cdp);
     const receivedAt = Date.now();
     queue = queue.then(() => handle(line, receivedAt));
   });
