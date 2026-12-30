@@ -115,6 +115,7 @@ src/url.ts           checkUrl — the one place an address is judged, and the re
 src/jars.ts          the ledger rows, the LRU rule, the file they live in
 src/memory.ts        the cgroup reading, and whether one more jar fits under it
 src/ops.ts           the op table (names + args) the schema is held against
+src/atoms.ts         the window names Chrome asks the screen for when a page is filmed
 src/webauthn.ts      the option map and the credential payload — the ceremony's pure half
 src/conformance.ts   this build AS a subject, answering from the modules above
 ```

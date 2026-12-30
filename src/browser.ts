@@ -44,6 +44,7 @@ import { memoryGate, memoryCurrent, memoryNote } from "./memory.ts";
 import { giveHollowKey } from "./webauthn.ts";
 import { SecondClient } from "./second.ts";
 import { Downloads, SECOND } from "./downloads.ts";
+import { nameWindows } from "./atoms.ts";
 
 // The deadline of the request being handled (set in handle(); Infinity when an
 // exported op is called directly by a contract case).
@@ -96,13 +97,14 @@ function writeXauthority(file) {
     buf.writeUInt16BE(value, 0);
     return buf;
   };
-  const field = (text) => {
-    const buf = Buffer.from(String(text), "utf8");
+  const field = (value) => {
+    const buf = Buffer.from(value);
     return Buffer.concat([u16(buf.length), buf]);
   };
   const cookie = randomBytes(16);
   const record = Buffer.concat([u16(65535), field(""), field(""), field("MIT-MAGIC-COOKIE-1"), field(cookie)]);
   writeFileSync(file, record, { mode: 0o600 });
+  return cookie;
 }
 
 /** THE SCREEN THE BROWSER HAS TO ITSELF (src/config.ts, DISPLAY_MODE "screen").
@@ -140,6 +142,8 @@ class Screen {
     this.display = "";
     this.authority = "";
     this.stderr = "";
+    /** Closes this process's own connection to the screen (src/atoms.ts). */
+    this.letGo = () => undefined;
   }
 
   /** Start the screen (idempotent), and hand back \":<n>\" when it answers. */
@@ -163,7 +167,7 @@ class Screen {
     // One authority file per driver process: the mode is applied at creation, and a name that
     // included anything shared would be a name a second browser under the same HOME rewrites.
     this.authority = `${where}/xauthority-${process.pid}`;
-    writeXauthority(this.authority);
+    const cookie = writeXauthority(this.authority);
     // THE SCREEN'S OWN TREE (measured 2026-12-23 in a noble container that had only the
     // browser's tree): an X server needs a keymap, and it compiles it with xkbcomp out of the
     // xkb data beside it. The slice's base image carries neither at the system paths — the
@@ -226,6 +230,10 @@ class Screen {
     });
     try {
       this.display = await Promise.race([ready, timer]);
+      this.letGo = await nameWindows(this.display, cookie).catch((error) => {
+        log(`a page that is filmed may end the browser: ${error.message}`);
+        return () => undefined;
+      });
       return this.display;
     } catch (error) {
       this.stop();
@@ -745,6 +753,7 @@ class Browser {
       // NOT startScreencast() here: its two CDP calls are bounded by the request's
       // budget too, and a slow screenshot must not fail the launch (it used to kill
       // the browser and retry it with --no-sandbox). OPS.screencast starts it.
+      this.screen.letGo();
       log(`the browser is up (sandbox ${sandbox ? "on" : "off"})`);
     } catch (error) {
       // A failed launch leaves nothing behind for the --no-sandbox fallback to

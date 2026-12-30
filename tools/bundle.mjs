@@ -33,6 +33,7 @@ const MODULES = [
   "src/webauthn.ts",
   "src/second.ts",
   "src/ops.ts",
+  "src/atoms.ts",
   "src/browser.ts",
   "src/conformance.ts",
 ];
