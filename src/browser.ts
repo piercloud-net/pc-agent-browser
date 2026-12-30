@@ -43,7 +43,7 @@ import { MAX_CONTEXTS, CONTEXT_HEADROOM_MIB, nowSeconds, normaliseRow, selectDis
 import { memoryGate, memoryCurrent, memoryNote } from "./memory.ts";
 import { giveHollowKey } from "./webauthn.ts";
 import { SecondClient } from "./second.ts";
-import { Downloads } from "./downloads.ts";
+import { Downloads, SECOND } from "./downloads.ts";
 
 // The deadline of the request being handled (set in handle(); Infinity when an
 // exported op is called directly by a contract case).
@@ -533,6 +533,9 @@ class Browser {
     this.downloads = new Downloads(
       (method, params) => (this.cdp ? this.cdp.send(method, params, undefined, 10000) : Promise.reject(new Error("the browser is not running"))),
       () => [...this.contextJars.keys()],
+      (download) => {
+        if (this.cdp?.second) out({ event: "download", download });
+      },
     );
   }
 
@@ -1002,7 +1005,11 @@ class Browser {
     let jar: string | undefined;
     if (method === "Target.attachedToTarget") {
       frame = params.targetInfo.targetId;
-      jar = this.contextJars.get(String(params.targetInfo.browserContextId ?? "")) ?? "";
+      // This driver's mark is on every tab, so it is attached to a second program's too: those files aren't a jar's. A frame
+      // in a process of its own is announced on its page's session.
+      const { targetInfo } = params;
+      const theirs = targetInfo.type === "page" ? this.cdp?.second && !this.isOursOrFromOurs(targetInfo) : this.sessionJars.get(sessionId) === SECOND;
+      jar = theirs ? SECOND : (this.contextJars.get(String(targetInfo.browserContextId ?? "")) ?? "");
       this.sessionJars.set(params.sessionId, jar);
     } else if (method === "Target.detachedFromTarget") {
       this.sessionJars.delete(params.sessionId);

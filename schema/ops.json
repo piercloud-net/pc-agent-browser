@@ -12,7 +12,8 @@
       { "event": "frame", "fields": ["seq", "data", "width", "height", "url", "title"] },
       { "event": "exit", "fields": ["code", "signal"] },
       { "event": "cdp", "fields": ["message"], "note": "only while the cdp op is on: what the browser says to the second program" },
-      { "event": "cdp-ended", "fields": [], "note": "the browser that the second program was in is gone (it died, was replaced or stopped); the cdp op opens the next one to it" }
+      { "event": "cdp-ended", "fields": [], "note": "the browser that the second program was in is gone (it died, was replaced or stopped); the cdp op opens the next one to it" },
+      { "event": "download", "fields": ["download"], "note": "only while the cdp op is on: a file that a page of the second program hands over, once when it begins and once when it ends: guid, frame (the CDP frame id), name, from, state (running, done, failed), received, total, path when done, why when failed. The ops never tell of it" }
     ],
     "refusals": {
       "unknown-op": "{\"ok\": false, \"error\": \"unknown op <name>\"}",

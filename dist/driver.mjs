@@ -400,8 +400,11 @@ export function openShareFile(name, flags = fsConstants.O_RDONLY, mode = 0o660, 
 // free. A size the site did not announce is checked while it arrives, a file that stops arriving gives
 // its place back, and one the browser never spoke of is stopped where it is found (sweep).
 //
-// A file belongs to the jar whose page handed it over, and only that jar's answers name it.
+// A file belongs to the jar whose page handed it over, and only that jar's answers name it. One of a second program's page
+// (src/second.ts) is told to that program, and to nobody else.
 
+/** The "jar" of a second program's files: no jar can be called that. */
+export const SECOND = "\u0000second";
 const MIB = 1048576;
 /** How many finished downloads are remembered for the next answer. */
 const TOLD_MAX = 20;
@@ -462,12 +465,14 @@ export class Downloads {
   strangers = new Map                ();
   send;
   jars;
+  tell;
 
   /** `send` speaks to the browser itself; `jars` names the browser contexts that are open besides the
-   * profile's own. */
-  constructor(send, jars = () => []) {
+   * profile's own; `tell` hears of a second program's files, as they begin and as they end. */
+  constructor(send, jars = () => [], tell                 = () => {}) {
     this.send = send;
     this.jars = jars;
+    this.tell = tell;
   }
 
   /** An empty folder of the browser's own, and Chromium told to save there under a name it makes up.
@@ -530,8 +535,9 @@ export class Downloads {
 
   onEvent(method, params, jar                = null) {
     if (method === "Browser.downloadWillBegin") {
-      const one           = { guid: String(params.guid), name: safeName(params.suggestedFilename), from: hostOf(params.url), jar, state: "running", received: 0, total: 0, told: false, moved: Date.now(), paced: 0, copying: false, waited: false };
+      const one           = { guid: String(params.guid), frame: String(params.frameId ?? ""), name: safeName(params.suggestedFilename), from: hostOf(params.url), jar, state: "running", received: 0, total: 0, told: false, moved: Date.now(), paced: 0, copying: false, waited: false };
       this.all.set(one.guid, one);
+      this.news(one);
       const why = this.refusal(one);
       if (why !== "") this.cancel(one, why);
       this.wake(one);
@@ -662,6 +668,7 @@ export class Downloads {
   end(one          , state                   , why = "") {
     one.state = state;
     if (why !== "") one.why = why;
+    this.news(one);
     const over = [...this.all.values()].filter((entry) => entry.state !== "running");
     for (const old of over.slice(0, Math.max(0, over.length - TOLD_MAX))) this.all.delete(old.guid);
     this.wake(one);
@@ -670,6 +677,10 @@ export class Downloads {
   /** A file the browser gave no page for is everybody's news: better told twice over than never. */
   concerns(one          , jar        ) {
     return one.jar === jar || one.jar === null;
+  }
+
+  news(one          ) {
+    if (one.jar === SECOND) this.tell({ guid: one.guid, frame: one.frame, ...this.view(one), context: null });
   }
 
   wake(one          ) {
@@ -1443,6 +1454,9 @@ class Browser {
     this.downloads = new Downloads(
       (method, params) => (this.cdp ? this.cdp.send(method, params, undefined, 10000) : Promise.reject(new Error("the browser is not running"))),
       () => [...this.contextJars.keys()],
+      (download) => {
+        if (this.cdp?.second) out({ event: "download", download });
+      },
     );
   }
 
@@ -1912,7 +1926,11 @@ class Browser {
     let jar                    ;
     if (method === "Target.attachedToTarget") {
       frame = params.targetInfo.targetId;
-      jar = this.contextJars.get(String(params.targetInfo.browserContextId ?? "")) ?? "";
+      // This driver's mark is on every tab, so it is attached to a second program's too: those files aren't a jar's. A frame
+      // in a process of its own is announced on its page's session.
+      const { targetInfo } = params;
+      const theirs = targetInfo.type === "page" ? this.cdp?.second && !this.isOursOrFromOurs(targetInfo) : this.sessionJars.get(sessionId) === SECOND;
+      jar = theirs ? SECOND : (this.contextJars.get(String(targetInfo.browserContextId ?? "")) ?? "");
       this.sessionJars.set(params.sessionId, jar);
     } else if (method === "Target.detachedFromTarget") {
       this.sessionJars.delete(params.sessionId);
