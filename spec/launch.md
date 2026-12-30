@@ -196,7 +196,9 @@ A live view with tabs of its own needs more than the ops, and a second browser w
 * It shares the profile, so it can read every sign-in in it. **Only the consumer's own program may hold it, never
   an agent's.**
 * `--auto-accept-this-tab-capture` and `--auto-select-tab-capture-source-by-title=__pi_capture__` let it film a tab.
-  A page in the driver's tabs has no `getDisplayMedia`, so it can't use them.
+  No page has a `getDisplayMedia` that works, frames in a process of their own included, but the second program's own at
+  `https://pi-capture.invalid`. Any page can put that marker in its title, so the second program checks that the tab it got
+  is the one it meant (a capture handle).
 
 ## The rows that stay honest, and why
 

@@ -139,8 +139,11 @@ export const SLOW_OP_MS = 2000;
 // The two channels: one JSON line per answer on stdout (the wire schema/ops.json
 // describes), and diagnostics on stderr, where they never corrupt a reply.
 
+/** U+2028 and U+2029 end a line for Node's readline, which reads this, and JSON leaves them as they are: a page
+ * with one in its title would break the line in two. */
 export function out(object) {
-  process.stdout.write(`${JSON.stringify(object)}\n`);
+  const line = JSON.stringify(object).replace(/[\u2028\u2029]/g, (end) => (end === "\u2028" ? "\\u2028" : "\\u2029"));
+  process.stdout.write(`${line}\n`);
 }
 
 export function log(message) {
@@ -1374,7 +1377,6 @@ const RECT_JS = (ref) => `(() => {
 const ONE_TAB_JS = `(() => {
   document.addEventListener('click', (e) => { const a = e.target && e.target.closest && e.target.closest('a[target]'); if (a) a.target = '_self'; }, true);
   window.open = (url) => { if (url) location.href = url; return window; };
-  if (window.MediaDevices) MediaDevices.prototype.getDisplayMedia = () => Promise.reject(new DOMException('Permission denied', 'NotAllowedError'));
 })()`;
 
 // THE BROWSER SAYS WHOSE IT IS WITH A MARK, NOT WITH navigator.webdriver (2026-12-29). Chromium sets
@@ -1384,6 +1386,11 @@ const ONE_TAB_JS = `(() => {
 // person answers in, reads this mark as well, so the two go together: a page that can't be marked
 // is not opened, and the flag is never set without the mark.
 const MARK_JS = `try{localStorage.setItem("home-updates.automated","1")}catch(e){}`;
+
+// NO PAGE FILMS ANOTHER ONE. The launch lets a tab be captured without a question, for the live view's engine, whose own
+// page (an address that exists nowhere else) keeps the call. It goes with the mark, so into every tab and every frame, those
+// in a process of their own too.
+const NO_CAPTURE_JS = `if(location.origin!=="https://pi-capture.invalid"&&window.MediaDevices)MediaDevices.prototype.getDisplayMedia=()=>Promise.reject(new DOMException("Permission denied","NotAllowedError"))`;
 
 const KEYS = {
   Enter: { key: "Enter", code: "Enter", keyCode: 13, text: "\r" },
@@ -1451,11 +1458,14 @@ class Browser {
     this.contextJars = new Map                ();
     this.sessionJars = new Map                ();
     this.frameJars = new Map                ();
+    /** A second program's tab -> the tab that opened it. */
+    this.openers = new Map                ();
     this.downloads = new Downloads(
       (method, params) => (this.cdp ? this.cdp.send(method, params, undefined, 10000) : Promise.reject(new Error("the browser is not running"))),
       () => [...this.contextJars.keys()],
       (download) => {
-        if (this.cdp?.second) out({ event: "download", download });
+        const opener = this.openers.get(download.frame);
+        if (this.cdp?.second) out({ event: "download", download: { ...download, ...(opener ? { opener } : {}) } });
       },
     );
   }
@@ -1619,7 +1629,7 @@ class Browser {
       // Downloads go through this process, never straight into SHARE (src/downloads.ts). A browser
       // that will not take that setting saves nothing at all.
       this.downloads.reset();
-      for (const known of [this.contextJars, this.sessionJars, this.frameJars]) known.clear();
+      for (const known of [this.contextJars, this.sessionJars, this.frameJars, this.openers]) known.clear();
       await this.downloads.allow().catch(async (error) => {
         log(`downloads stay off: ${error?.message ?? error}`);
         await cdp.send("Browser.setDownloadBehavior", { behavior: "deny" }, undefined, left()).catch(() => undefined);
@@ -1693,6 +1703,7 @@ class Browser {
     return Promise.all([
       send("Page.enable", {}),
       send("Page.addScriptToEvaluateOnNewDocument", { source: MARK_JS }),
+      send("Page.addScriptToEvaluateOnNewDocument", { source: NO_CAPTURE_JS }),
       send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true, filter: [{ type: "iframe" }] }),
     ]);
   }
@@ -1932,10 +1943,12 @@ class Browser {
       const theirs = targetInfo.type === "page" ? this.cdp?.second && !this.isOursOrFromOurs(targetInfo) : this.sessionJars.get(sessionId) === SECOND;
       jar = theirs ? SECOND : (this.contextJars.get(String(targetInfo.browserContextId ?? "")) ?? "");
       this.sessionJars.set(params.sessionId, jar);
+      if (theirs && targetInfo.openerId) {
+        this.openers.set(frame, targetInfo.openerId);
+        if (this.openers.size > 500) this.openers.delete(this.openers.keys().next().value);
+      }
     } else if (method === "Target.detachedFromTarget") {
       this.sessionJars.delete(params.sessionId);
-    } else if (method === "Page.frameDetached" && params.reason === "remove") {
-      this.frameJars.delete(params.frameId);
     } else if (method === "Page.frameAttached" || method === "Page.frameNavigated") {
       frame = params.frameId ?? params.frame.id;
       jar = this.sessionJars.get(sessionId);
@@ -1956,7 +1969,8 @@ class Browser {
   onEvent(message) {
     const { method, params, sessionId } = message;
     this.noteFrame(method, params, sessionId);
-    if (this.downloads.onEvent(method, params, this.frameJars.get(params?.frameId) ?? null)) return;
+    // Of a frame nobody knows, every jar of the ops is told, but not while the file may be a second program's.
+    if (this.downloads.onEvent(method, params, this.frameJars.get(params?.frameId) ?? (this.cdp?.second ? SECOND : null))) return;
     if (method === "Target.attachedToTarget" && params.waitingForDebugger) {
       this.onWaiting(params);
       return;
