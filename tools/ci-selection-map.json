@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "about": [
+    "The path-to-job map for the platform's CI runner. Both jobs read the whole tree, so nothing is ever skipped."
+  ],
+  "fail-closed": [
+    {
+      "kind": "file",
+      "path": "tools/ci-jobs.sh",
+      "why": "the job table and the job bodies"
+    },
+    {
+      "kind": "file",
+      "path": "tools/ci-selection-map.json",
+      "why": "this map"
+    },
+    {
+      "kind": "file",
+      "path": "tools/ci-image-inputs",
+      "why": "the list the gate image's tag is computed from"
+    },
+    {
+      "kind": "file",
+      "path": "tools/ci.Dockerfile",
+      "why": "the gate image"
+    },
+    {
+      "kind": "file",
+      "path": "docs/verification.md",
+      "why": "the repo file the merge helper reads"
+    }
+  ],
+  "jobs": [
+    {
+      "job": "check",
+      "why": "tools/check.sh reads every tracked file for its deny list",
+      "reads": [
+        {
+          "kind": "tree"
+        }
+      ]
+    },
+    {
+      "job": "bundle",
+      "why": "the artifact depends on src/, tools/ and package.json; the whole tree is the safe answer",
+      "reads": [
+        {
+          "kind": "tree"
+        }
+      ]
+    }
+  ]
+}

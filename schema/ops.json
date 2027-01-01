@@ -1,0 +1,79 @@
+{
+  "schema": "pc-agent-browser/ops/1",
+  "applies_to": "the slice's driver.mjs (producer) and the slice's agent daemon (consumer)",
+  "transport": {
+    "framing": "JSON lines on the driver's stdio",
+    "cdp": "{\"cdp\": <a CDP message>}, no id and no reply: what the second program says, only while the cdp op is on. It stands in no queue",
+    "request": { "id": "integer, echoed", "op": "string, one of ops", "args": "object, optional" },
+    "reply": { "id": "integer", "ok": "boolean", "result": "object when ok is true", "error": "string when ok is false" },
+    "events": [
+      { "event": "ready", "fields": ["pid"] },
+      { "event": "page", "fields": ["url", "title"] },
+      { "event": "frame", "fields": ["seq", "data", "width", "height", "url", "title"] },
+      { "event": "exit", "fields": ["code", "signal"] },
+      { "event": "cdp", "fields": ["message"], "note": "only while the cdp op is on: what the browser says to the second program" },
+      { "event": "cdp-ended", "fields": [], "note": "the browser that the second program was in is gone (it died, was replaced or stopped); the cdp op opens the next one to it" },
+      { "event": "download", "fields": ["download"], "note": "only while the cdp op is on: a file that a page of the second program hands over, once when it begins and once when it ends: guid, frame (the CDP frame id), opener (the tab that opened the frame's tab, when one did), name, from, state (running, done, failed), received, total, path when done, why when failed. The ops never tell of it" }
+    ],
+    "refusals": {
+      "unknown-op": "{\"ok\": false, \"error\": \"unknown op <name>\"}",
+      "not-json": "{\"ok\": false, \"error\": \"not JSON\"}",
+      "bad-args": "{\"ok\": false, \"error\": \"<what the op needs, in one sentence>\"}"
+    }
+  },
+  "contexts": {
+    "note": "every op may carry args.context (a name from the ledger). Absent means the default jar.",
+    "default": "the profile's own context: one jar, one tab, the slice's only session until a context is asked for"
+  },
+  "ops": {
+    "status": {
+      "slice": "required",
+      "args": {},
+      "result": ["running", "sandbox", "url", "title", "screencast", "seq", "memory", "display", "screen", "contexts", "downloads"],
+      "note": "memory is the driver's own cgroup reading (memory.current/high/max); display is the screen the browser is on (\":N\" when this driver started its own X server, \"\" when it has no display) and screen is that server's size; contexts is the ledger's rows, least-recently-used last; downloads is every file a page handed over: {name, from, context: the jar whose page handed it over (null when the browser did not say), state: running|done|failed, received, total, path when done, why when failed}. The answers of the page ops carry downloads too, when there is news: of the jar that answers, each running one, and each finished one once"
+    },
+    "start": {
+      "slice": "required",
+      "args": { "restart": "boolean, optional: a fresh browser when one runs" },
+      "result": "the status result",
+      "note": "idempotent: the browser is started once and this answers its status"
+    },
+    "navigate": {
+      "slice": "required",
+      "args": { "url": "string, http or https (a bare host is read as https); about:blank only from about:", "restart": "boolean, optional: a fresh browser first" },
+      "result": ["url", "title", "sandbox", "dialog", "restarted", "broken"],
+      "note": "restarted is there when the page opened in a fresh browser: {why: asked | graphics (the graphics process died) | hung (a page gave no picture or no answer in time), closed: {pages, jars}, how many were open}. The profile's sign-ins stay, a jar's go with it; so with a jar or a second program's tab open the browser is not replaced by itself, and broken says why it should be. For ten minutes after a fresh browser the other answers of the page ops carry fresh: {why, seconds since}, also after a crash (why: died)",
+      "refuses": "file:, chrome:, devtools:, view-source:, javascript:, data: -- the browser is for the web, not for the zone's files or the browser's internals"
+    },
+    "back": { "slice": "required", "args": {}, "result": ["url", "title"] },
+    "snapshot": {
+      "slice": "required",
+      "args": { "context": "string, optional" },
+      "result": ["url", "title", "text", "refs", "scroll"],
+      "note": "refs are numbered data-pc-ref elements, valid until the next snapshot"
+    },
+    "click": { "slice": "required", "args": { "ref": "integer from the latest snapshot" }, "result": ["url", "title"] },
+    "type": { "slice": "required", "args": { "ref": "integer, optional", "text": "string", "submit": "boolean, optional", "clear": "boolean, optional" }, "result": ["url", "title"] },
+    "key": { "slice": "required", "args": { "key": "one of the named keys or a single character" }, "result": ["url", "title"] },
+    "scroll": { "slice": "required", "args": { "x": "integer", "y": "integer", "dx": "integer", "dy": "integer" }, "result": ["url", "title"] },
+    "mouse": { "slice": "required", "args": { "type": "click|mouseMoved|mousePressed|mouseReleased", "x": "integer", "y": "integer", "button": "left|right", "clickCount": "1|2" }, "result": ["url", "title"] },
+    "insert": { "slice": "required", "args": { "text": "string" }, "result": ["url", "title"] },
+    "screenshot": { "slice": "required", "args": { "quality": "integer 20..90" }, "result": ["data", "mimeType", "width", "height", "late", "broken"], "note": "late is true when the page takes seconds for a frame: the picture is the last one it drew, not a new one. broken is there when the graphics process died since the browser started (graphics): 3D parts may be blank, and the next navigate gets a fresh browser" },
+    "screencast": { "slice": "required", "args": { "on": "boolean" }, "result": ["screencast", "running"] },
+    "cdp": { "slice": "required", "args": { "on": "boolean" }, "result": ["open", "running"], "note": "a second program in this browser, such as the engine of a live view (spec/launch.md): a browser-level CDP session of its own, over the cdp line and event. On again replaces the one before; off closes its tabs. It can read the profile's sign-ins, so the consumer keeps it from the agent" },
+    "forget": { "slice": "required", "args": { "context": "string, optional" }, "result": ["forgotten"], "note": "no context: stop the browser and delete the whole profile -- every jar it held. With a context: dispose that jar alone." },
+    "stop": { "slice": "required", "args": {}, "result": ["running"] },
+    "context": {
+      "slice": "required",
+      "args": { "name": "string, the caller's vocabulary, e.g. console:alice", "agent": "string, optional, whose jar", "hold": "boolean, optional" },
+      "result": ["name", "browserContextId", "created", "url", "title", "contexts"],
+      "note": "see spec/contexts.md. Every page op takes an optional args.context and answers with the context it used; a name this browser never opened is a refusal, never somebody else's session. Reuse is by name and by a LIVE browser context (a row whose context died with the process is gone, not resurrected). 'planned' meant the contract was fixed before the code; the slice driver implements it as of the port into this repo, and the consumer's conformance test refuses the day an op marked required is missing."
+    },
+    "passkey": {
+      "slice": "planned",
+      "args": { "action": "list|enroll|remove", "context": "string, optional", "rpId": "string, for enroll/remove", "userHandle": "string base64, optional" },
+      "result": ["credentials"],
+      "note": "see spec/webauthn.md. The ceremony itself is not an op: it is the page's own sign-in, answered because the authenticator is present in the page session."
+    }
+  }
+}
